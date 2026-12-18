@@ -1,0 +1,857 @@
+// Tailwind Studio — Quillo 0.9.x
+// The page tree is the canonical document. Quillo components edit it;
+// pure functions serialize it to HTML and JSON.
+
+db.open("data/designer.db") | unwrap
+db.exec("create table if not exists projects (id integer primary key, name text not null unique, body text not null, updated_at text not null default current_timestamp)")
+
+fn starter_page() = [
+    {
+        id: "hero",
+        tag: "section",
+        classes: "mx-auto max-w-5xl rounded-2xl bg-white px-8 py-16 text-center shadow-sm dark:bg-slate-900",
+        text: "",
+        children: [
+            {
+                id: "eyebrow",
+                tag: "p",
+                classes: "mb-3 text-sm font-semibold uppercase tracking-widest text-indigo-600 dark:text-indigo-400",
+                text: "Introducing your next project",
+                children: []
+            },
+            {
+                id: "hero-title",
+                tag: "h1",
+                classes: "mb-6 text-5xl font-bold tracking-tight text-slate-900 dark:text-white",
+                text: "Build beautiful pages visually.",
+                children: []
+            },
+            {
+                id: "hero-copy",
+                tag: "p",
+                classes: "mx-auto mb-8 max-w-2xl text-lg leading-8 text-slate-600 dark:text-slate-300",
+                text: "Compose sections, adjust Tailwind utilities, and export clean HTML when your design is ready.",
+                children: []
+            },
+            {
+                id: "hero-button",
+                tag: "a",
+                classes: "inline-flex items-center rounded-lg bg-indigo-600 px-6 py-3 font-semibold text-white hover:bg-indigo-700",
+                text: "Get started",
+                href: "#",
+                children: []
+            }
+        ]
+    }
+]
+
+fn find_node(nodes: list, id: str) -> map | null {
+    for n in nodes {
+        if n.id == id { return n }
+        let found = find_node(n.children ?? [], id)
+        if found != null { return found }
+    }
+    null
+}
+
+fn patch_nodes(nodes: list, id: str, field: str, value) -> list {
+    nodes | map((n) =>
+        if n.id == id {
+            set(n, field, value)
+        } else {
+            n + { children: patch_nodes(n.children ?? [], id, field, value) }
+        }
+    )
+}
+
+// Value of an arbitrary-value offset class such as left-[120px] ("120px"),
+// or "" when the class list has none for that axis.
+fn class_offset(classes: str, axis: str) -> str {
+    let prefix = axis + "-["
+    for t in split(classes, " ") {
+        if starts_with(t, prefix) { return t | replace(prefix, "") | replace("]", "") }
+    }
+    ""
+}
+
+fn html_escape(value) =
+    str(value)
+    | replace("&", "&amp;")
+    | replace("<", "&lt;")
+    | replace(">", "&gt;")
+    | replace("\"", "&quot;")
+    | replace("'", "&#39;")
+
+fn node_html(n: map) -> str {
+    let allowed = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li", "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"]
+    let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
+    let cls = html_escape(n.classes ?? "")
+    let text = html_escape(n.text ?? "")
+    let href = if tag == "a" { ` href="${html_escape(n.href ?? "#")}"` } else { "" }
+    let src = if tag == "img" { ` src="${html_escape(n.src ?? "https://placehold.co/900x360")}" alt="${html_escape(n.alt ?? "Image")}"` } else { "" }
+    let action = if tag == "form" && (n.action ?? "") != "" { ` action="${html_escape(n.action)}"` } else { "" }
+    let method = if tag == "form" && contains(["get", "post"], n.method ?? "") { ` method="${html_escape(n.method)}"` } else { "" }
+    let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
+    let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
+    let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
+    let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
+    let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let children = (n.children ?? []) | map(node_html) | join("")
+    if tag == "img" {
+        `<img class="${cls}"${src} />`
+    } else if tag == "input" {
+        let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
+        let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
+        let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
+        let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
+        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value} />`
+    } else {
+        `<${tag} class="${cls}"${attrs}>${text}${children}</${tag}>`
+    }
+}
+
+fn page_html(nodes: list) -> str {
+    let body = nodes | map(node_html) | join("\n")
+    `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My Tailwind Page</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+  <style type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>
+  <script>
+(function () {
+  var root = document.documentElement;
+  function applyTheme(t) { root.classList.toggle('dark', t === 'dark'); try { localStorage.theme = t; } catch (e) {} }
+  var saved = null;
+  try { saved = localStorage.theme; } catch (e) {}
+  if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) { root.classList.add('dark'); }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest('[data-theme-toggle]');
+    if (b) { applyTheme(root.classList.contains('dark') ? 'light' : 'dark'); }
+  });
+})();
+</script>
+</head>
+<body class="bg-slate-100 dark:bg-slate-950">
+${body}
+</body>
+</html>`
+}
+
+// Serializes a node as Quillo markup (rather than HTML): same allowlist and
+// escaping as node_html, plus brace escaping because "{" starts an
+// expression in Quillo markup text.
+fn node_quillo(n: map) -> str {
+    let allowed = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li", "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"]
+    let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
+    let cls = html_escape(n.classes ?? "")
+    let text = html_escape(n.text ?? "") | replace("{", "&#123;") | replace("}", "&#125;")
+    let href = if tag == "a" { ` href="${html_escape(n.href ?? "#")}"` } else { "" }
+    let src = if tag == "img" { ` src="${html_escape(n.src ?? "https://placehold.co/900x360")}" alt="${html_escape(n.alt ?? "Image")}"` } else { "" }
+    let action = if tag == "form" && (n.action ?? "") != "" { ` action="${html_escape(n.action)}"` } else { "" }
+    let method = if tag == "form" && contains(["get", "post"], n.method ?? "") { ` method="${html_escape(n.method)}"` } else { "" }
+    let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
+    let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
+    let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
+    let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
+    let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let children = (n.children ?? []) | map(node_quillo) | join("\n")
+    if tag == "img" {
+        `<img class="${cls}"${src} />`
+    } else if tag == "input" {
+        let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
+        let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
+        let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
+        let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
+        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value} />`
+    } else if children == "" {
+        `<${tag} class="${cls}"${attrs}>${text}</${tag}>`
+    } else {
+        `<${tag} class="${cls}"${attrs}>${text}
+${children}
+</${tag}>`
+    }
+}
+
+// A complete, runnable Quillo program that serves the design as a static page.
+fn page_quillo(nodes: list) -> str {
+    let body = nodes | map(node_quillo) | join("\n")
+    `// Exported from Tailwind Studio — Quillo
+// Run with: quillo run page.qwe
+
+route GET / = <html lang="en">
+    <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1"/>
+        <title>My Tailwind Page</title>
+        <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+        <style type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>
+        <script>
+(function () &#123;
+  var root = document.documentElement;
+  function applyTheme(t) &#123; root.classList.toggle('dark', t === 'dark'); try &#123; localStorage.theme = t; &#125; catch (e) &#123;&#125; &#125;
+  var saved = null;
+  try &#123; saved = localStorage.theme; &#125; catch (e) &#123;&#125;
+  if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) &#123; root.classList.add('dark'); &#125;
+  document.addEventListener('click', function (e) &#123;
+    var b = e.target.closest('[data-theme-toggle]');
+    if (b) &#123; applyTheme(root.classList.contains('dark') ? 'light' : 'dark'); &#125;
+  &#125;);
+&#125;)();
+</script>
+    </head>
+    <body class="bg-slate-100 dark:bg-slate-950">
+${body}
+    </body>
+</html>`
+}
+
+server fn load_projects() -> list with db =
+    db.query("select id, name, updated_at from projects order by updated_at desc")
+
+server fn save_project(name: str, body: str) -> map ! str with db {
+    let title = trim(name)
+    if title == "" { return err("Give this project a name.") }
+    if len(title) > 100 { return err("Project names must be 100 characters or fewer.") }
+    db.exec("insert into projects (name, body, updated_at) values (?, ?, current_timestamp) on conflict(name) do update set body = excluded.body, updated_at = current_timestamp", title, body)?
+    db.one("select id, name, updated_at from projects where name = ?", title)
+}
+
+server fn read_project(id: int) -> map ! str with db {
+    let project = db.one("select id, name, body, updated_at from projects where id = ?", id)
+    if project == null { return err("Project not found.") }
+    project
+}
+
+server fn remove_project(id: int) -> map with db =
+    db.exec("delete from projects where id = ?", id)
+
+component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_id: str, in_theme: bool) {
+    let selected = node.id == selected_id
+    let pos_tokens = split(node.classes ?? "", " ")
+    let has_pos = contains(pos_tokens, "absolute") || contains(pos_tokens, "relative") || contains(pos_tokens, "fixed") || contains(pos_tokens, "sticky")
+    let in_theme_now = in_theme || contains(pos_tokens, "theme-toggle")
+    let menu_open = contains(pos_tokens, "navbar-menu") && open_nav_id != "" && nav_id == open_nav_id
+    let display_classes = if menu_open { (node.classes ?? "") | replace("hidden", "") } else { node.classes ?? "" }
+    let child_nav_id = if node.tag == "nav" { node.id } else { nav_id }
+    let classes = `${display_classes} ${selected ? "ring-2 ring-indigo-500 ring-offset-2" : "hover:outline hover:outline-1 hover:outline-indigo-300"} ${selected && !has_pos ? "relative" : ""} cursor-grab active:cursor-grabbing`
+    <div
+        class={classes}
+        data-element={node.tag}
+        data-node-id={node.id}
+        draggable="true"
+        onclick={(e) => {
+            e.stopPropagation()
+            if contains(pos_tokens, "navbar-toggle") { choose("navbar-toggle|" + nav_id + "|" + node.id) }
+            else if in_theme_now { choose("theme-toggle|" + node.id) }
+            else { choose(node.id) }
+        }}
+        ondragstart={(e) => { e.stopPropagation(); js("Designer.startDrag", e, node.id) }}
+        ondragover={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.dragOver", e) }}
+        ondragleave={(e) => { e.stopPropagation(); js("Designer.dragLeave", e) }}
+        ondrop={(e) => {
+            e.preventDefault()
+            e.stopPropagation()
+            let dragged = js("Designer.getDrag", e)
+            let spec = js("Designer.dropSpec", e)
+            js("Designer.clearDropHint")
+            js("Designer.endDrag", e)
+            if dragged != null {
+                if starts_with(dragged, "palette:") { choose("add|" + (dragged | replace("palette:", "")) + "|" + spec) }
+                else { choose("move|" + dragged + "|" + spec) }
+            }
+        }}
+        ondragend={(e) => { e.stopPropagation(); js("Designer.endDrag", e) }}
+    >
+        {if node.tag == "input" {
+            <span class="text-slate-400">{node.placeholder ?? ""}</span>
+        } else {
+            <span>{node.text}</span>
+        }}
+        {for child in node.children ?? [] =>
+            <CanvasNode node={child} selected_id={selected_id} choose={choose} open_nav_id={open_nav_id} nav_id={child_nav_id} in_theme={in_theme_now}/>
+        }
+        {if selected {
+            <div class="pointer-events-none absolute inset-0 z-20">
+                <div class="pointer-events-auto absolute left-1 top-1 flex h-6 w-6 cursor-nwse-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "nw") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute left-1/2 top-1 flex h-6 w-6 -translate-x-1/2 cursor-ns-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "n") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute right-1 top-1 flex h-6 w-6 cursor-nesw-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "ne") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-ew-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "e") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute bottom-1 right-1 flex h-6 w-6 cursor-nwse-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "se") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute bottom-1 left-1/2 flex h-6 w-6 -translate-x-1/2 cursor-ns-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "s") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute bottom-1 left-1 flex h-6 w-6 cursor-nesw-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "sw") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute left-1 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-ew-resize items-center justify-center" draggable="false" title="Drag to resize" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startResize", e, node.id, node.classes ?? "", "w") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}><span class="block h-3.5 w-3.5 rounded-full border-2 border-indigo-500 bg-white"></span></div>
+                <div class="pointer-events-auto absolute left-1/2 top-1 flex h-7 w-12 -translate-x-1/2 cursor-move items-center justify-center rounded-full bg-indigo-600 text-[10px] leading-none text-white" draggable="false" title="Drag to position" onpointerdown={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.startPosition", e, node.id, node.classes ?? "") }} onpointerup={(e) => { e.stopPropagation(); let p = js("Designer.takePendingGeometry"); if (p != null) { choose("geometry|" + p) } }}>⠿</div>
+            </div>
+        }}
+    </div>
+}
+
+component Studio() {
+    state page = starter_page()
+    state selected_id = "hero-title"
+    state draft_text = "Build beautiful pages visually."
+    state draft_classes = "mb-6 text-5xl font-bold tracking-tight text-slate-900"
+    state draft_tag = "h1"
+    state html_source = ""
+    state show_source = false
+    state device = "desktop"
+    state project_name = "My Tailwind Page"
+    state projects = live(load_projects)
+    state notice = "Ready"
+    state import_error = ""
+    state navbar_open_id = ""
+    state dark_mode = false
+
+    let selected = find_node(page, selected_id)
+
+    let add_block = (kind) => {
+        let id = js("Designer.newId")
+        let block =
+            if kind == "heading" {
+                { id, tag: "h2", classes: "mb-4 text-3xl font-bold text-slate-900 dark:text-white", text: "New heading", children: [] }
+            } else if kind == "text" {
+                { id, tag: "p", classes: "mb-4 text-base leading-7 text-slate-600 dark:text-slate-300", text: "Write your content here.", children: [] }
+            } else if kind == "button" {
+                { id, tag: "button", classes: "rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white", text: "Click me", children: [] }
+            } else if kind == "image" {
+                { id, tag: "img", classes: "my-4 w-full rounded-xl", text: "", src: "https://placehold.co/900x360", alt: "Placeholder image", children: [] }
+            } else if kind == "navbar" {
+                {
+                    id, tag: "nav",
+                    classes: "relative mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-4 text-white shadow-sm",
+                    text: "",
+                    children: [
+                        { id: `${id}-brand`, tag: "a", href: "#", classes: "text-lg font-bold", text: "My Brand", children: [] },
+                        { id: `${id}-toggle`, tag: "input", type: "checkbox", classes: "peer sr-only", text: "", children: [] },
+                        { id: `${id}-burger`, tag: "label", htmlFor: `${id}-toggle`, classes: "navbar-toggle flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg text-white hover:bg-white/10 md:hidden", text: "☰", children: [] },
+                        { id: `${id}-menu`, tag: "div", classes: "navbar-menu hidden w-full flex-col gap-4 peer-checked:flex md:flex md:ml-auto md:w-auto md:flex-row md:items-center", text: "", children: [
+                            { id: `${id}-links`, tag: "div", classes: "flex items-center gap-5 text-sm text-slate-300", text: "", children: [
+                                { id: `${id}-home`, tag: "a", href: "#", classes: "hover:text-white", text: "Home", children: [] },
+                                { id: `${id}-about`, tag: "a", href: "#about", classes: "hover:text-white", text: "About", children: [] },
+                                { id: `${id}-contact`, tag: "a", href: "#contact", classes: "hover:text-white", text: "Contact", children: [] }
+                            ]}
+                        ]},
+                        { id: `${id}-theme-toggle`, tag: "button", type: "button", classes: "theme-toggle flex h-10 w-10 items-center justify-center rounded-lg text-lg leading-none text-white hover:bg-white/10", text: "", children: [
+                            { id: `${id}-theme-sun`, tag: "span", classes: "dark:hidden", text: "☼", children: [] },
+                            { id: `${id}-theme-moon`, tag: "span", classes: "hidden dark:block", text: "☽", children: [] }
+                        ]}
+                    ]
+                }
+            } else if kind == "footer" {
+                {
+                    id, tag: "footer",
+                    classes: "mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-5 text-sm text-slate-300 shadow-sm",
+                    text: "",
+                    children: [
+                        { id: `${id}-copyright`, tag: "p", classes: "", text: "© 2026 My Brand. All rights reserved.", children: [] },
+                        { id: `${id}-links`, tag: "div", classes: "flex items-center gap-5", text: "", children: [
+                            { id: `${id}-privacy`, tag: "a", href: "#privacy", classes: "hover:text-white", text: "Privacy Policy", children: [] },
+                            { id: `${id}-terms`, tag: "a", href: "#terms", classes: "hover:text-white", text: "Terms of Service", children: [] },
+                            { id: `${id}-contact`, tag: "a", href: "#contact", classes: "hover:text-white", text: "Contact", children: [] }
+                        ]}
+                    ]
+                }
+            } else if kind == "form" {
+                {
+                    id, tag: "form", method: "post",
+                    classes: "my-6 w-full max-w-md rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900",
+                    text: "",
+                    children: [
+                        { id: `${id}-title`, tag: "h2", classes: "mb-4 text-xl font-bold text-slate-900 dark:text-white", text: "Sign up", children: [] },
+                        { id: `${id}-name-label`, tag: "label", htmlFor: `${id}-name-input`, classes: "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300", text: "Name", children: [] },
+                        { id: `${id}-name-input`, tag: "input", type: "text", name: "name", placeholder: "Jane Doe", classes: "mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500", text: "", children: [] },
+                        { id: `${id}-email-label`, tag: "label", htmlFor: `${id}-email-input`, classes: "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300", text: "Email", children: [] },
+                        { id: `${id}-email-input`, tag: "input", type: "email", name: "email", placeholder: "you@example.com", classes: "mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500", text: "", children: [] },
+                        { id: `${id}-password-label`, tag: "label", htmlFor: `${id}-password-input`, classes: "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300", text: "Password", children: [] },
+                        { id: `${id}-password-input`, tag: "input", type: "password", name: "password", placeholder: "Your password", classes: "mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500", text: "", children: [] },
+                        { id: `${id}-submit`, tag: "button", type: "submit", classes: "w-full rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white hover:bg-indigo-500", text: "Create account", children: [] }
+                    ]
+                }
+            } else if kind == "input" {
+                { id, tag: "input", type: "text", name: "", placeholder: "Your text", classes: "mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500", text: "", children: [] }
+            } else if kind == "label" {
+                { id, tag: "label", htmlFor: "", classes: "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300", text: "Label", children: [] }
+            } else if kind == "div" {
+                { id, tag: "div", classes: "my-6 rounded-xl border border-dashed border-slate-300 p-8 dark:border-slate-600 dark:text-slate-300", text: "New div", children: [] }
+            } else if kind == "grid" {
+                {
+                    id, tag: "div",
+                    classes: "my-6 grid grid-cols-2 gap-4",
+                    text: "",
+                    children: [
+                        { id: `${id}-cell-1`, tag: "div", classes: "rounded-lg border border-dashed border-slate-300 p-6 text-center text-slate-500 dark:border-slate-600 dark:text-slate-400", text: "Cell 1", children: [] },
+                        { id: `${id}-cell-2`, tag: "div", classes: "rounded-lg border border-dashed border-slate-300 p-6 text-center text-slate-500 dark:border-slate-600 dark:text-slate-400", text: "Cell 2", children: [] },
+                        { id: `${id}-cell-3`, tag: "div", classes: "rounded-lg border border-dashed border-slate-300 p-6 text-center text-slate-500 dark:border-slate-600 dark:text-slate-400", text: "Cell 3", children: [] },
+                        { id: `${id}-cell-4`, tag: "div", classes: "rounded-lg border border-dashed border-slate-300 p-6 text-center text-slate-500 dark:border-slate-600 dark:text-slate-400", text: "Cell 4", children: [] }
+                    ]
+                }
+            } else if kind == "table" {
+                {
+                    id, tag: "table",
+                    classes: "my-6 w-full border-collapse text-sm",
+                    text: "",
+                    children: [
+                        { id: `${id}-thead`, tag: "thead", classes: "", text: "", children: [
+                            { id: `${id}-head-row`, tag: "tr", classes: "border-b border-slate-300 dark:border-slate-700", text: "", children: [
+                                { id: `${id}-th-name`, tag: "th", classes: "border border-slate-300 px-3 py-2 text-left font-semibold dark:border-slate-700", text: "Name", children: [] },
+                                { id: `${id}-th-email`, tag: "th", classes: "border border-slate-300 px-3 py-2 text-left font-semibold dark:border-slate-700", text: "Email", children: [] },
+                                { id: `${id}-th-role`, tag: "th", classes: "border border-slate-300 px-3 py-2 text-left font-semibold dark:border-slate-700", text: "Role", children: [] }
+                            ]}
+                        ]},
+                        { id: `${id}-tbody`, tag: "tbody", classes: "", text: "", children: [
+                            { id: `${id}-row-1`, tag: "tr", classes: "", text: "", children: [
+                                { id: `${id}-r1-name`, tag: "td", classes: "border border-slate-300 px-3 py-2 dark:border-slate-700", text: "Jane Doe", children: [] },
+                                { id: `${id}-r1-email`, tag: "td", classes: "border border-slate-300 px-3 py-2 dark:border-slate-700", text: "jane@example.com", children: [] },
+                                { id: `${id}-r1-role`, tag: "td", classes: "border border-slate-300 px-3 py-2 dark:border-slate-700", text: "Admin", children: [] }
+                            ]},
+                            { id: `${id}-row-2`, tag: "tr", classes: "", text: "", children: [
+                                { id: `${id}-r2-name`, tag: "td", classes: "border border-slate-300 px-3 py-2 dark:border-slate-700", text: "John Smith", children: [] },
+                                { id: `${id}-r2-email`, tag: "td", classes: "border border-slate-300 px-3 py-2 dark:border-slate-700", text: "john@example.com", children: [] },
+                                { id: `${id}-r2-role`, tag: "td", classes: "border border-slate-300 px-3 py-2 dark:border-slate-700", text: "Member", children: [] }
+                            ]}
+                        ]}
+                    ]
+                }
+            } else if kind == "anchor" {
+                { id, tag: "a", href: "#top", classes: "text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-400", text: "Anchor", children: [] }
+            } else if kind == "link" {
+                { id, tag: "a", href: "https://example.com", classes: "text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-400", text: "Link text", children: [] }
+            } else if kind == "ul" {
+                {
+                    id, tag: "ul",
+                    classes: "my-4 list-disc space-y-2 pl-6",
+                    text: "",
+                    children: [
+                        { id: `${id}-item-1`, tag: "li", classes: "", text: "List item 1", children: [] },
+                        { id: `${id}-item-2`, tag: "li", classes: "", text: "List item 2", children: [] },
+                        { id: `${id}-item-3`, tag: "li", classes: "", text: "List item 3", children: [] }
+                    ]
+                }
+            } else if kind == "li" {
+                { id, tag: "li", classes: "", text: "List item", children: [] }
+            } else {
+                { id, tag: "section", classes: "my-6 rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900", text: "New section", children: [] }
+            }
+        page = page + [block]
+        selected_id = id
+        draft_text = block.text
+        draft_classes = block.classes
+        draft_tag = block.tag
+        notice = `Added ${kind}.`
+    }
+
+    let choose = (id) => {
+        if starts_with(id, "add|") {
+            let bits = split(id, "|")
+            add_block(bits[1])
+            if bits[2] != "root" {
+                let moved = js("Designer.moveNode", page, selected_id, bits[2], bits[3])
+                if moved != null { page = moved }
+            }
+        } else if starts_with(id, "geometry|") {
+            let bits = split(id, "|")
+            page = patch_nodes(page, bits[2], "classes", bits[3])
+            selected_id = bits[2]
+            let n = find_node(page, bits[2])
+            if n != null {
+                draft_text = n.text ?? ""
+                draft_classes = n.classes ?? ""
+                draft_tag = n.tag ?? "div"
+            }
+            notice = if bits[1] == "resize" { "Element resized." } else { "Element positioned." }
+        } else if starts_with(id, "move|") {
+            let bits = split(id, "|")
+            let moved = js("Designer.moveNode", page, bits[1], bits[2], bits[3])
+            if moved != null {
+                page = moved
+                selected_id = bits[1]
+                let n = find_node(page, bits[1])
+                if n != null {
+                    draft_text = n.text ?? ""
+                    draft_classes = n.classes ?? ""
+                    draft_tag = n.tag ?? "div"
+                }
+                notice = "Element moved."
+            } else {
+                notice = "Move cancelled."
+            }
+        } else if starts_with(id, "theme-toggle|") {
+            let bits = split(id, "|")
+            dark_mode = !dark_mode
+            selected_id = bits[1]
+            let n = find_node(page, bits[1])
+            if n != null {
+                draft_text = n.text ?? ""
+                draft_classes = n.classes ?? ""
+                draft_tag = n.tag ?? "div"
+            }
+        } else if starts_with(id, "navbar-toggle|") {
+            let bits = split(id, "|")
+            navbar_open_id = if navbar_open_id == bits[1] { "" } else { bits[1] }
+            selected_id = bits[2]
+            let n = find_node(page, bits[2])
+            if n != null {
+                draft_text = n.text ?? ""
+                draft_classes = n.classes ?? ""
+                draft_tag = n.tag ?? "div"
+            }
+        } else {
+            selected_id = id
+            let n = find_node(page, id)
+            if n != null {
+                draft_text = n.text ?? ""
+                draft_classes = n.classes ?? ""
+                draft_tag = n.tag ?? "div"
+            }
+        }
+    }
+
+    let update_field = (field: str, value) => {
+        page = patch_nodes(page, selected_id, field, value)
+        notice = "Design updated."
+    }
+
+    let export_html = () => {
+        js("Designer.downloadText", "page.html", page_html(page), "text/html")
+        notice = "HTML exported."
+    }
+
+    let export_json = () => {
+        js("Designer.downloadText", "page-design.json", json.stringify({ version: 1, framework: "tailwindcss", page }, true), "application/json")
+        notice = "Editable JSON exported."
+    }
+
+    let export_quillo = () => {
+        js("Designer.downloadText", "page.qwe", page_quillo(page), "text/plain")
+        notice = "Quillo exported."
+    }
+
+    <div class="min-h-screen flex flex-col bg-slate-100 text-slate-900">
+        <header class="flex flex-wrap items-center gap-3 border-b bg-white px-4 py-3 shadow-sm">
+            <div class="mr-auto">
+                <div class="font-bold">Tailwind Studio</div>
+                <div class="text-xs text-slate-500">Visual page designer · Quillo</div>
+            </div>
+            <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { page = starter_page(); selected_id = "hero-title"; notice = "Starter design restored." }}>Reset</button>
+            <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { html_source = page_html(page); show_source = !show_source }}>HTML source</button>
+            <button class="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white" onclick={export_html}>Export HTML</button>
+            <button class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_json}>Export JSON</button>
+            <button class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_quillo}>Export Quillo</button>
+        </header>
+
+        <div class="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_290px]">
+            <aside class="border-r bg-white p-4">
+                <h2 class="mb-3 text-xs font-bold uppercase tracking-wider text-slate-500">Add elements</h2>
+                <div class="grid grid-cols-2 gap-2">
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "heading") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("heading")}>Heading</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "section") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("section")}>Section</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "div") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("div")}>Div</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "navbar") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("navbar")}>Navbar</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "text") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("text")}>Text</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "button") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("button")}>Button</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "footer") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("footer")}>Footer</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "form") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("form")}>Form</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "input") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("input")}>Input</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "label") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("label")}>Label</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "grid") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("grid")}>Grid</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "table") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("table")}>Table</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "anchor") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("anchor")}>Anchor</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "link") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("link")}>Link</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "ul") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("ul")}>UL</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "li") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("li")}>LI</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "image") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("image")}>Image</button>
+                </div>
+
+                <h2 class="mb-2 mt-7 text-xs font-bold uppercase tracking-wider text-slate-500">Saved projects</h2>
+                <div class="space-y-1">
+                    {for p in projects =>
+                        <div class="flex items-center gap-1">
+                            <button class="block min-w-0 flex-1 truncate rounded-lg px-2 py-2 text-left text-sm hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500" onclick={() => {
+                                let loaded = read_project(p.id)
+                                if is_err(loaded) { notice = loaded.error }
+                                else {
+                                    let data = json.parse(loaded.body)
+                                    page = data.page ?? data
+                                    project_name = loaded.name
+                                    selected_id = page[0].id
+                                    notice = `Loaded ${loaded.name}.`
+                                }
+                            }}>{p.name}</button>
+                            <button class="shrink-0 rounded-lg p-2 text-slate-400 hover:bg-red-50 hover:text-red-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400" title="Delete project" aria-label={`Delete ${p.name}`} onclick={() => {
+                                if js("Designer.confirmDelete", p.name) {
+                                    let pid = p.id
+                                    let pname = p.name
+                                    remove_project(pid)
+                                    projects = load_projects()
+                                    notice = `Deleted ${pname}.`
+                                }
+                            }}>
+                                <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M4 7h16"/>
+                                    <path d="M9 7V4h6v3"/>
+                                    <path d="M6.5 7l1 12.5a1 1 0 0 0 1 .5h7a1 1 0 0 0 1-.5L17.5 7"/>
+                                    <path d="M10 11v6M14 11v6"/>
+                                </svg>
+                            </button>
+                        </div>
+                    }
+                    {if len(projects) == 0 { <p class="text-xs text-slate-400">No saved projects yet.</p> }}
+                </div>
+            </aside>
+
+            <main class="min-w-0 p-4 md:p-7">
+                <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-sm font-semibold text-slate-600">Page canvas</div>
+                    <div class="flex items-center gap-2">
+                        <button class="rounded-lg border bg-white px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { selected_id = "" }}>Clear selection</button>
+                        <select class="rounded-lg border bg-white px-3 py-2 text-sm" bind:value={device}>
+                            <option value="desktop">Desktop</option>
+                            <option value="tablet">Tablet</option>
+                            <option value="mobile">Mobile</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="min-h-[70vh] overflow-auto rounded-xl border border-slate-300 bg-[linear-gradient(#e5e7eb_1px,transparent_1px),linear-gradient(90deg,#e5e7eb_1px,transparent_1px)] bg-[size:20px_20px] p-5 md:p-8">
+                    <div
+                        class={`${device == "mobile" ? "max-w-[390px]" : device == "tablet" ? "max-w-[768px]" : "max-w-[1200px]"} mx-auto min-h-[60vh] bg-white p-5 shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:bg-slate-950 ${dark_mode ? "dark" : ""}`}
+                        tabindex="0"
+                        title="Drag elements to move them. Alt+Arrow keys move the selected element."
+                        onclick={() => { selected_id = "" }}
+                        onkeydown={(e) => {
+                            if (e.key == "Escape" || e.key == "Enter" || e.key == " ") { e.preventDefault(); selected_id = "" }
+                            else if (e.altKey && e.key == "ArrowUp") { e.preventDefault(); let t = js("Designer.neighborId", page, selected_id, "before"); if (t != null) { choose("move|" + selected_id + "|before|" + t) } }
+                            else if (e.altKey && e.key == "ArrowDown") { e.preventDefault(); let t = js("Designer.neighborId", page, selected_id, "after"); if (t != null) { choose("move|" + selected_id + "|after|" + t) } }
+                        }}
+                        ondragover={(e) => { e.preventDefault(); js("Designer.canvasDragOver", e) }}
+                        ondrop={(e) => {
+                            e.preventDefault()
+                            let dragged = js("Designer.getDrag", e)
+                            let spec = js("Designer.canvasDropSpec", e)
+                            js("Designer.clearDropHint")
+                            js("Designer.endDrag", e)
+                            if dragged != null {
+                                if starts_with(dragged, "palette:") { choose("add|" + (dragged | replace("palette:", "")) + "|" + spec) }
+                                else { choose("move|" + dragged + "|" + spec) }
+                            }
+                        }}
+                    >
+                        {for node in page =>
+                            <CanvasNode node={node} selected_id={selected_id} choose={choose} open_nav_id={navbar_open_id} nav_id={""} in_theme={false}/>
+                        }
+                    </div>
+                </div>
+                <p class="mt-2 text-xs text-slate-500">{notice}</p>
+            </main>
+
+            <aside class="border-l bg-white p-4">
+                <div class="mb-4 flex gap-2 border-b pb-3">
+                    <button class={`${!show_source ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { show_source = false }}>Design</button>
+                    <button class={`${show_source ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { html_source = page_html(page); show_source = true }}>HTML</button>
+                </div>
+
+                {if show_source {
+                    <div>
+                        <h2 class="mb-2 font-semibold">Edit HTML</h2>
+                        <p class="mb-3 text-xs text-slate-500">Edit the markup, then apply it to the visual page model.</p>
+                        <textarea class="mb-3 h-[52vh] w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" bind:value={html_source}></textarea>
+                        <button class="w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white" onclick={() => {
+                            let raw = js("Designer.htmlToJson", html_source)
+                            if is_err(raw) { import_error = raw.error }
+                            else {
+                                let parsed = json.parse(raw)
+                                if is_err(parsed) { import_error = "Could not parse the HTML source." }
+                                else {
+                                    page = parsed
+                                    selected_id = page[0].id
+                                    show_source = false
+                                    import_error = ""
+                                    notice = "HTML applied to the visual model."
+                                }
+                            }
+                        }}>Apply HTML</button>
+                        {if import_error != "" { <p class="mt-2 text-sm text-red-600">{import_error}</p> }}
+                    </div>
+                } else {
+                    <div>
+                        <h2 class="mb-4 font-semibold">Element properties</h2>
+                        {if selected == null {
+                            <p class="text-sm text-slate-500">Select an element on the canvas to edit its properties.</p>
+                        } else {
+                            <div>
+                                <div class="mb-3 text-xs text-slate-400">{selected.id}</div>
+                                <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">HTML tag</label>
+                                <select class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" bind:value={draft_tag} onchange={() => update_field("tag", draft_tag)}>
+                                    <option value="section">section</option>
+                                    <option value="nav">nav</option>
+                                    <option value="footer">footer</option>
+                                    <option value="form">form</option>
+                                    <option value="div">div</option>
+                                    <option value="h1">h1</option>
+                                    <option value="h2">h2</option>
+                                    <option value="h3">h3</option>
+                                    <option value="p">p</option>
+                                    <option value="span">span</option>
+                                    <option value="a">a</option>
+                                    <option value="button">button</option>
+                                    <option value="input">input</option>
+                                    <option value="label">label</option>
+                                    <option value="img">img</option>
+                                    <option value="table">table</option>
+                                    <option value="thead">thead</option>
+                                    <option value="tbody">tbody</option>
+                                    <option value="tr">tr</option>
+                                    <option value="th">th</option>
+                                    <option value="td">td</option>
+                                    <option value="ul">ul</option>
+                                    <option value="li">li</option>
+                                </select>
+
+                                {if draft_tag != "input" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Text content</label>
+                                        <textarea class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" rows="4" bind:value={draft_text} oninput={() => update_field("text", draft_text)}></textarea>
+                                    </div>
+                                }}
+
+                                <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Tailwind classes</label>
+                                <textarea class="mb-4 w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" rows="6" bind:value={draft_classes} oninput={() => update_field("classes", draft_classes)}></textarea>
+
+                                <div>
+                                    <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Width (px)</label>
+                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "w")} placeholder="auto" onchange={(e) => { let h = class_offset(selected.classes ?? "", "h"); let c = js("Designer.withSizeClasses", selected.classes ?? "", e.target.value, h == "" ? null : h); draft_classes = c; update_field("classes", c) }}/>
+                                    <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Height (px)</label>
+                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "h")} placeholder="auto" onchange={(e) => { let w = class_offset(selected.classes ?? "", "w"); let c = js("Designer.withSizeClasses", selected.classes ?? "", w == "" ? null : w, e.target.value); draft_classes = c; update_field("classes", c) }}/>
+                                    <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Left offset (px)</label>
+                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "left")} placeholder="auto" onchange={(e) => { let t = class_offset(selected.classes ?? "", "top"); let c = js("Designer.withPositionClasses", selected.classes ?? "", e.target.value, t == "" ? null : t); draft_classes = c; update_field("classes", c) }}/>
+                                    <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Top offset (px)</label>
+                                    <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "top")} placeholder="auto" onchange={(e) => { let t = class_offset(selected.classes ?? "", "left"); let c = js("Designer.withPositionClasses", selected.classes ?? "", t == "" ? null : t, e.target.value); draft_classes = c; update_field("classes", c) }}/>
+                                </div>
+
+                                {if draft_tag == "a" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Link URL</label>
+                                        <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.href ?? "#"} oninput={(e) => update_field("href", e.target.value)}/>
+                                    </div>
+                                }}
+                                {if draft_tag == "img" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Image URL</label>
+                                        <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.src ?? ""} oninput={(e) => update_field("src", e.target.value)}/>
+                                    </div>
+                                }}
+                                {if draft_tag == "form" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Form action</label>
+                                        <input class="mb-3 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.action ?? ""} oninput={(e) => update_field("action", e.target.value)}/>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Form method</label>
+                                        <select class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.method ?? "post"} onchange={(e) => update_field("method", e.target.value)}>
+                                            <option value="post">post</option>
+                                            <option value="get">get</option>
+                                        </select>
+                                    </div>
+                                }}
+                                {if draft_tag == "input" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Input type</label>
+                                        <select class="mb-3 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.type ?? "text"} onchange={(e) => update_field("type", e.target.value)}>
+                                            <option value="text">text</option>
+                                            <option value="email">email</option>
+                                            <option value="password">password</option>
+                                            <option value="number">number</option>
+                                            <option value="tel">tel</option>
+                                            <option value="url">url</option>
+                                            <option value="search">search</option>
+                                            <option value="checkbox">checkbox</option>
+                                        </select>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Field name</label>
+                                        <input class="mb-3 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.name ?? ""} oninput={(e) => update_field("name", e.target.value)}/>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Placeholder</label>
+                                        <input class="mb-3 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.placeholder ?? ""} oninput={(e) => update_field("placeholder", e.target.value)}/>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Value</label>
+                                        <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.value ?? ""} oninput={(e) => update_field("value", e.target.value)}/>
+                                    </div>
+                                }}
+                                {if draft_tag == "label" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">For (input id)</label>
+                                        <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.htmlFor ?? ""} oninput={(e) => update_field("htmlFor", e.target.value)}/>
+                                    </div>
+                                }}
+                                {if draft_tag == "button" {
+                                    <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Button type</label>
+                                        <select class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.type ?? ""} onchange={(e) => update_field("type", e.target.value)}>
+                                            <option value="">(default)</option>
+                                            <option value="submit">submit</option>
+                                            <option value="button">button</option>
+                                            <option value="reset">reset</option>
+                                        </select>
+                                    </div>
+                                }}
+
+                                <button class="mt-2 w-full rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50" onclick={() => {
+                                    page = js("Designer.removeNode", page, selected_id)
+                                    selected_id = if len(page) > 0 { page[0].id } else { "" }
+                                    notice = "Element removed."
+                                }}>Delete selected element</button>
+                            </div>
+                        }}
+                    </div>
+                }}
+
+                <div class="mt-7 border-t pt-4">
+                    <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Project name</label>
+                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" bind:value={project_name}/>
+                    <button class="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white" onclick={() => {
+                        let saved = save_project(project_name, json.stringify({ version: 1, page }))
+                        if is_err(saved) { notice = saved.error }
+                        else {
+                            projects = load_projects()
+                            notice = `Saved ${saved.name}.`
+                        }
+                    }}>Save project to SQLite</button>
+                </div>
+
+                <div class="mt-4 border-t pt-4">
+                    <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Import project JSON</label>
+                    <input type="file" accept=".json,application/json" onchange={(e) => {
+                        let file = e.target.files[0]
+                        if file != null {
+                            let contents = js("Designer.readFileText", file)
+                            if is_err(contents) { notice = contents.error }
+                            else {
+                                let parsed = json.parse(contents)
+                                if is_err(parsed) { notice = "Invalid JSON file." }
+                                else {
+                                    page = parsed.page ?? parsed
+                                    selected_id = page[0].id
+                                    notice = "JSON project imported."
+                                }
+                            }
+                        }
+                    }}/>
+                </div>
+            </aside>
+        </div>
+        <footer class="border-t bg-white px-4 py-2 text-xs text-slate-500">Quillo · JSON document model · Tailwind utility classes · HTML + JSON export</footer>
+    </div>
+}
+
+route GET / = <html lang="en">
+    <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1"/>
+        <title>Tailwind Studio — Quillo</title>
+        <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+        <style type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>
+        <script src="/static/designer.js"></script>
+    </head>
+    <body class="bg-slate-100">
+        <Studio/>
+    </body>
+</html>
+
+route GET /static/*path = files("public", path)
