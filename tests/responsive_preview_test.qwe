@@ -1,0 +1,15 @@
+test fn "canvas classes use the selected preview viewport"() {
+    assert_eq(
+        canvas_classes("flex flex-col md:flex-row max-lg:hidden"),
+        "flex flex-col @min-[48rem]/studio-viewport:flex-row @max-[64rem]/studio-viewport:hidden"
+    )
+    assert_eq(
+        canvas_classes("dark:md:hover:flex md:max-xl:block min-[700px]:grid"),
+        "dark:@min-[48rem]/studio-viewport:hover:flex @min-[48rem]/studio-viewport:@max-[80rem]/studio-viewport:block @min-[700px]/studio-viewport:grid"
+    )
+}
+
+test fn "canvas class conversion preserves arbitrary values"() {
+    let classes = "supports-[display:grid]:grid content-['md:'] bg-[url('https://example.com/md:image.png')]"
+    assert_eq(canvas_classes(classes), classes)
+}

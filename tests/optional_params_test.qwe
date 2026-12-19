@@ -1,0 +1,33 @@
+test fn "optional attributes are serialized and escaped"() {
+    let node = { params: { "aria-label": "A \"quoted\" value" } }
+    assert_eq(optional_attrs(node), " aria-label=\"A &quot;quoted&quot; value\"")
+}
+
+test fn "reserved and event attributes are omitted"() {
+    let node = { params: {
+        required: "",
+        onclick: "alert('no')",
+        class: "conflict",
+        "data-testid": "name"
+    } }
+    assert_eq(optional_params(node), { required: "", "data-testid": "name" })
+}
+
+test fn "optional attributes are included in HTML and Quillo exports"() {
+    let node = {
+        id: "name",
+        tag: "input",
+        classes: "w-full",
+        text: "",
+        params: { required: "" },
+        children: []
+    }
+    let expected = "<input class=\"w-full\" id=\"name\" type=\"text\" required=\"\" />"
+    assert_eq(node_html(node), expected)
+    assert_eq(node_quillo(node), expected)
+}
+
+test fn "optional attributes round trip to inspector text"() {
+    let node = { params: { "data-testid": "name", required: "" } }
+    assert_eq(optional_params_text(node), "data-testid=\"name\"\nrequired")
+}

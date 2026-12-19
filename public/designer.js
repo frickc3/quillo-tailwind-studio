@@ -11,6 +11,54 @@
   const newId = () => (globalThis.crypto?.randomUUID?.() ||
     "node-" + Math.random().toString(36).slice(2, 11));
 
+  const reservedOptionalParams = new Set([
+    "class", "id", "href", "src", "alt", "action", "method", "type",
+    "name", "placeholder", "value", "for", "data-element", "data-node-id",
+    "data-theme-toggle", "draggable", "key"
+  ]);
+
+  function optionalParamError(name) {
+    if (!/^[a-z_:][a-z0-9:_.-]*$/.test(name)) {
+      return `"${name}" is not a valid lowercase HTML attribute name.`;
+    }
+    if (name.startsWith("on")) return "Event-handler attributes are not allowed.";
+    if (reservedOptionalParams.has(name)) {
+      return `"${name}" has a dedicated field or is reserved by the editor.`;
+    }
+    return "";
+  }
+
+  function importedOptionalParams(element) {
+    const params = {};
+    for (const attr of element.attributes) {
+      const name = attr.name.toLowerCase();
+      if (!optionalParamError(name)) params[name] = attr.value;
+    }
+    return params;
+  }
+
+  // Parse HTML-style attributes without inserting the result into the page.
+  // Returning strings for every value also preserves boolean attributes: their
+  // empty value is serialized as name="", which has the same HTML semantics.
+  function parseOptionalParams(source) {
+    const template = document.createElement("template");
+    template.innerHTML = `<div ${source}></div>`;
+    const element = template.content.firstElementChild;
+    const content = [...template.content.childNodes].filter(node =>
+      node.nodeType !== Node.TEXT_NODE || node.textContent.trim());
+    if (!element || element.tagName !== "DIV" || content.length !== 1 || content[0] !== element) {
+      return { attributes: {}, error: "Enter attributes only, for example: required data-testid=\"name\"." };
+    }
+    const attributes = {};
+    for (const attr of element.attributes) {
+      const name = attr.name.toLowerCase();
+      const error = optionalParamError(name);
+      if (error) return { attributes: {}, error };
+      attributes[name] = attr.value;
+    }
+    return { attributes, error: "" };
+  }
+
   function downloadText(filename, text, mime = "text/plain") {
     const blob = new Blob([text], { type: mime + ";charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -50,6 +98,7 @@
       tag,
       classes: element.getAttribute("class") || "",
       text: directText,
+      params: importedOptionalParams(element),
       ...attrs,
       children: [...element.children].map(fromElement)
     };
@@ -114,16 +163,21 @@
 
   // Resolves a drop to { mode, el, id }: "before" / "after" a sibling, or
   // "inside" a container when the pointer is over its middle band. When the
-  // pointer is in the top/bottom band of a container the dragged element
-  // does not already live in, the drop means before/after that container
-  // even if the pointer itself is over one of its children (aiming for the
-  // top of a section normally lands on its first child, not its padding).
-  // That outside resolution only applies to ancestor containers, not to
-  // the drop target itself: dropping onto a container's own surface (its
-  // padding or a gap between its children) inserts inside it at that
-  // position — e.g. onto the top padding of a wrapper div puts the element
-  // inside as its first child, rather than before the wrapper. The
-  // insertion point in that case is resolved among the container's
+  // pointer is in the top/bottom band of the nearest container enclosing
+  // the drop target (and the dragged element does not already live in
+  // that container), the drop means before/after that container even if
+  // the pointer itself is over one of its children (aiming for the top
+  // of a section normally lands on its first child, not its padding).
+  // That outside resolution only applies to the single nearest enclosing
+  // container, and never when the drop target is itself a container:
+  // dropping onto a container's own surface (its padding or a gap
+  // between its children) inserts inside it at that position — e.g.
+  // onto the top padding of a wrapper div puts the element inside as
+  // its first child, rather than before the wrapper. Escalating the
+  // edge-band check to outer ancestors would hijack every drop on a
+  // section that sits in the top/bottom quartile of a wrapper div to
+  // before/after the div, making the section impossible to insert into.
+  // The insertion point in that case is resolved among the container's
   // children by pointer Y, so elements can also be reordered between a
   // section's children at that position.
   function dropTarget(event) {
@@ -132,16 +186,19 @@
     const rect = el.getBoundingClientRect();
     const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
 
-    if (draggedEl) {
-      let a = el;
+    if (draggedEl && !containerTags.has(el.dataset.element)) {
+      let a = el.parentElement;
       while (a && a !== document.body) {
-        if (a !== el && a.dataset && a.dataset.nodeId && containerTags.has(a.dataset.element) && !a.contains(draggedEl)) {
-          const r = a.getBoundingClientRect();
-          if (r.height > 0) {
-            const ar = (event.clientY - r.top) / r.height;
-            if (ar < 0.25) return { mode: "before", el: a, id: a.dataset.nodeId };
-            if (ar > 0.75) return { mode: "after", el: a, id: a.dataset.nodeId };
+        if (a.dataset && a.dataset.nodeId && containerTags.has(a.dataset.element)) {
+          if (!a.contains(draggedEl)) {
+            const r = a.getBoundingClientRect();
+            if (r.height > 0) {
+              const ar = (event.clientY - r.top) / r.height;
+              if (ar < 0.25) return { mode: "before", el: a, id: a.dataset.nodeId };
+              if (ar > 0.75) return { mode: "after", el: a, id: a.dataset.nodeId };
+            }
           }
+          break;
         }
         a = a.parentElement;
       }
@@ -542,12 +599,69 @@
     return count(result, draggedId) === 1 ? result : null;
   }
 
+  // Deep-copies nodes[id] (fresh ids for the whole subtree, cloneId for
+  // its root) and inserts the copy immediately after the original among
+  // its siblings. References inside the copy that point at nodes in the
+  // subtree (label htmlFor, in-page href "#<id>") are remapped to the new
+  // ids so e.g. a duplicated form's labels still target its own inputs.
+  // Returns the new tree, or null when id is unknown.
+  function duplicateNode(nodes, id, cloneId) {
+    if (!id || !cloneId) return null;
+
+    function find(list) {
+      for (const node of list || []) {
+        if (node.id === id) return node;
+        const found = find(node.children || []);
+        if (found) return found;
+      }
+      return null;
+    }
+    const original = find(nodes);
+    if (!original) return null;
+
+    const idMap = new Map();
+    function clone(node, isRoot) {
+      const nid = isRoot ? cloneId : newId();
+      idMap.set(node.id, nid);
+      return { ...node, id: nid, children: (node.children || []).map((c) => clone(c, false)) };
+    }
+    const copy = clone(original, true);
+    (function remap(node) {
+      if (node.htmlFor && idMap.has(node.htmlFor)) node.htmlFor = idMap.get(node.htmlFor);
+      if (typeof node.href === "string" && node.href.startsWith("#") && idMap.has(node.href.slice(1))) {
+        node.href = "#" + idMap.get(node.href.slice(1));
+      }
+      (node.children || []).forEach(remap);
+    })(copy);
+
+    function insertAfter(list) {
+      const out = [];
+      for (const node of list || []) {
+        out.push({ ...node, children: insertAfter(node.children || []) });
+        if (node.id === id) out.push(copy);
+      }
+      return out;
+    }
+    const result = insertAfter(nodes);
+
+    function count(list, nid) {
+      let n = 0;
+      for (const node of list || []) {
+        if (node.id === nid) n++;
+        n += count(node.children || [], nid);
+      }
+      return n;
+    }
+    return count(result, cloneId) === 1 ? result : null;
+  }
+
   globalThis.Designer = {
     newId,
     downloadText,
     readFileText,
     confirmDelete,
     htmlToJson,
+    parseOptionalParams,
     startDrag,
     startPaletteDrag,
     getDrag,
@@ -565,6 +679,7 @@
     startPosition,
     takePendingGeometry,
     removeNode,
-    moveNode
+    moveNode,
+    duplicateNode
   };
 })();

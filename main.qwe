@@ -4,6 +4,7 @@
 
 db.open("data/designer.db") | unwrap
 db.exec("create table if not exists projects (id integer primary key, name text not null unique, body text not null, updated_at text not null default current_timestamp)")
+db.exec("create table if not exists settings (key text primary key, value text not null)")
 
 fn starter_page() = [
     {
@@ -45,6 +46,50 @@ fn starter_page() = [
     }
 ]
 
+// Built-in Tailwind classes for the root element of each palette block.
+// These are the defaults the preset panel starts from; a blank preset
+// falls back to the value defined here.
+fn default_block_classes() = {
+    heading: "mb-4 text-3xl font-bold text-slate-900 dark:text-white",
+    section: "my-6 rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900",
+    div: "my-6 rounded-xl border border-dashed border-slate-300 p-8 dark:border-slate-600 dark:text-slate-300",
+    navbar: "relative mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-4 text-white shadow-sm",
+    text: "mb-4 text-base leading-7 text-slate-600 dark:text-slate-300",
+    button: "rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white",
+    footer: "mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-5 text-sm text-slate-300 shadow-sm",
+    form: "my-6 w-full max-w-md rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900",
+    input: "mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500",
+    label: "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300",
+    grid: "my-6 grid grid-cols-2 gap-4",
+    table: "my-6 w-full border-collapse text-sm",
+    anchor: "text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-400",
+    link: "text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-400",
+    ul: "my-4 list-disc space-y-2 pl-6",
+    li: "",
+    image: "my-4 w-full rounded-xl"
+}
+
+// Palette blocks in display order, for the preset panel.
+fn block_kinds() = [
+    { kind: "heading", label: "Heading" },
+    { kind: "section", label: "Section" },
+    { kind: "div", label: "Div" },
+    { kind: "navbar", label: "Navbar" },
+    { kind: "text", label: "Text" },
+    { kind: "button", label: "Button" },
+    { kind: "footer", label: "Footer" },
+    { kind: "form", label: "Form" },
+    { kind: "input", label: "Input" },
+    { kind: "label", label: "Label" },
+    { kind: "grid", label: "Grid" },
+    { kind: "table", label: "Table" },
+    { kind: "anchor", label: "Anchor" },
+    { kind: "link", label: "Link" },
+    { kind: "ul", label: "UL" },
+    { kind: "li", label: "LI" },
+    { kind: "image", label: "Image" }
+]
+
 fn find_node(nodes: list, id: str) -> map | null {
     for n in nodes {
         if n.id == id { return n }
@@ -74,6 +119,58 @@ fn class_offset(classes: str, axis: str) -> str {
     ""
 }
 
+// Converts viewport breakpoints to named container-query breakpoints for the
+// canvas only. The page model and exports keep the original Tailwind classes.
+fn canvas_viewport_variant(variant: str) -> str {
+    let breakpoints = { sm: "40rem", md: "48rem", lg: "64rem", xl: "80rem", "2xl": "96rem" }
+    for [name, width] in breakpoints {
+        if variant == name || variant == `min-${name}` {
+            return `@min-[${width}]/studio-viewport`
+        }
+        if variant == `max-${name}` {
+            return `@max-[${width}]/studio-viewport`
+        }
+    }
+    if re.test(variant, "^(min|max)-\\[[^\\]]+\\]$") {
+        return `@${variant}/studio-viewport`
+    }
+    variant
+}
+
+// Split variant prefixes only at top-level colons; arbitrary values such as
+// supports-[display:grid] and content-['md:'] must remain untouched.
+fn canvas_class(token: str) -> str {
+    let parts = []
+    let part = ""
+    let bracket_depth = 0
+    let escaped = false
+    for ch in token {
+        if escaped {
+            part += ch
+            escaped = false
+        } else if ch == "\\" {
+            part += ch
+            escaped = true
+        } else if ch == "[" {
+            bracket_depth += 1
+            part += ch
+        } else if ch == "]" {
+            bracket_depth -= 1
+            part += ch
+        } else if ch == ":" && bracket_depth == 0 {
+            parts = push(parts, canvas_viewport_variant(part))
+            part = ""
+        } else {
+            part += ch
+        }
+    }
+    parts = push(parts, part)
+    join(parts, ":")
+}
+
+fn canvas_classes(classes: str) -> str =
+    split(classes, " ") | map(canvas_class) | join(" ")
+
 fn html_escape(value) =
     str(value)
     | replace("&", "&amp;")
@@ -81,6 +178,42 @@ fn html_escape(value) =
     | replace(">", "&gt;")
     | replace("\"", "&quot;")
     | replace("'", "&#39;")
+
+// Optional parameters are additional HTML attributes. Attributes controlled by
+// dedicated inspector fields or used by the editor itself stay reserved, and
+// inline event handlers are never accepted.
+fn optional_param_allowed(name: str) -> bool {
+    let reserved = ["class", "id", "href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for", "data-element", "data-node-id", "data-theme-toggle", "draggable", "key"]
+    if !re.test(name, "^[a-z_:][a-z0-9:_.-]*$") { return false }
+    if starts_with(name, "on") { return false }
+    !contains(reserved, name)
+}
+
+fn optional_params(n: map) -> map {
+    let result = {}
+    for [name, value] in n.params ?? {} {
+        if optional_param_allowed(name) {
+            result = set(result, name, str(value))
+        }
+    }
+    result
+}
+
+fn optional_attrs(n: map) -> str {
+    let result = ""
+    for [name, value] in optional_params(n) {
+        result += ` ${name}="${html_escape(value)}"`
+    }
+    result
+}
+
+fn optional_params_text(n: map) -> str {
+    let parts = []
+    for [name, value] in optional_params(n) {
+        parts = push(parts, if value == "" { name } else { `${name}="${html_escape(value)}"` })
+    }
+    join(parts, "\n")
+}
 
 fn node_html(n: map) -> str {
     let allowed = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li", "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"]
@@ -96,17 +229,18 @@ fn node_html(n: map) -> str {
     let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
     let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
     let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let optional = optional_attrs(n)
     let children = (n.children ?? []) | map(node_html) | join("")
     if tag == "img" {
-        `<img class="${cls}"${src} />`
+        `<img class="${cls}"${src}${optional} />`
     } else if tag == "input" {
         let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
         let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
         let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
         let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
-        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value} />`
+        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
     } else {
-        `<${tag} class="${cls}"${attrs}>${text}${children}</${tag}>`
+        `<${tag} class="${cls}"${attrs}${optional}>${text}${children}</${tag}>`
     }
 }
 
@@ -143,7 +277,7 @@ ${body}
 // Serializes a node as Quillo markup (rather than HTML): same allowlist and
 // escaping as node_html, plus brace escaping because "{" starts an
 // expression in Quillo markup text.
-fn node_quillo(n: map) -> str {
+fn node_quillo_at(n: map, indent: str) -> str {
     let allowed = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li", "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"]
     let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
     let cls = html_escape(n.classes ?? "")
@@ -157,27 +291,32 @@ fn node_quillo(n: map) -> str {
     let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
     let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
     let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
-    let children = (n.children ?? []) | map(node_quillo) | join("\n")
+    let optional = optional_attrs(n)
+    let child_indent = indent + "    "
+    let children = (n.children ?? []) | map((child) => node_quillo_at(child, child_indent)) | join("\n")
+    let text_block = if text == "" { "" } else { `${child_indent}${text}\n` }
     if tag == "img" {
-        `<img class="${cls}"${src} />`
+        `${indent}<img class="${cls}"${src}${optional} />`
     } else if tag == "input" {
         let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
         let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
         let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
         let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
-        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value} />`
+        `${indent}<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
     } else if children == "" {
-        `<${tag} class="${cls}"${attrs}>${text}</${tag}>`
+        `${indent}<${tag} class="${cls}"${attrs}${optional}>${text}</${tag}>`
     } else {
-        `<${tag} class="${cls}"${attrs}>${text}
-${children}
-</${tag}>`
+        `${indent}<${tag} class="${cls}"${attrs}${optional}>
+${text_block}${children}
+${indent}</${tag}>`
     }
 }
 
+fn node_quillo(n: map) -> str = node_quillo_at(n, "")
+
 // A complete, runnable Quillo program that serves the design as a static page.
 fn page_quillo(nodes: list) -> str {
-    let body = nodes | map(node_quillo) | join("\n")
+    let body = nodes | map((node) => node_quillo_at(node, "        ")) | join("\n")
     `// Exported from Tailwind Studio — Quillo
 // Run with: quillo run page.qwe
 
@@ -189,18 +328,18 @@ route GET / = <html lang="en">
         <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
         <style type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>
         <script>
-(function () &#123;
-  var root = document.documentElement;
-  function applyTheme(t) &#123; root.classList.toggle('dark', t === 'dark'); try &#123; localStorage.theme = t; &#125; catch (e) &#123;&#125; &#125;
-  var saved = null;
-  try &#123; saved = localStorage.theme; &#125; catch (e) &#123;&#125;
-  if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) &#123; root.classList.add('dark'); &#125;
-  document.addEventListener('click', function (e) &#123;
-    var b = e.target.closest('[data-theme-toggle]');
-    if (b) &#123; applyTheme(root.classList.contains('dark') ? 'light' : 'dark'); &#125;
-  &#125;);
-&#125;)();
-</script>
+        (function () &#123;
+          var root = document.documentElement;
+          function applyTheme(t) &#123; root.classList.toggle('dark', t === 'dark'); try &#123; localStorage.theme = t; &#125; catch (e) &#123;&#125; &#125;
+          var saved = null;
+          try &#123; saved = localStorage.theme; &#125; catch (e) &#123;&#125;
+          if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) &#123; root.classList.add('dark'); &#125;
+          document.addEventListener('click', function (e) &#123;
+            var b = e.target.closest('[data-theme-toggle]');
+            if (b) &#123; applyTheme(root.classList.contains('dark') ? 'light' : 'dark'); &#125;
+          &#125;);
+        &#125;)();
+        </script>
     </head>
     <body class="bg-slate-100 dark:bg-slate-950">
 ${body}
@@ -228,13 +367,47 @@ server fn read_project(id: int) -> map ! str with db {
 server fn remove_project(id: int) -> map with db =
     db.exec("delete from projects where id = ?", id)
 
+// The project marked to open on restart, or null when none is marked
+// (or the marked project no longer exists).
+server fn load_startup_project() -> map | null with db {
+    let setting = db.one("select value from settings where key = 'default_project'")
+    if setting == null { return null }
+    let project = db.one("select id, name, body, updated_at from projects where name = ?", setting.value)
+    if project == null { return null }
+    project
+}
+
+server fn set_default_project(name: str) -> map ! str with db {
+    let title = trim(name)
+    if title == "" { return err("Give this project a name.") }
+    let project = db.one("select id from projects where name = ?", title)
+    if project == null { return err("Save this project first, then set it as the default startup project.") }
+    db.exec("insert into settings (key, value) values ('default_project', ?) on conflict(key) do update set value = excluded.value", title)?
+    db.one("select value from settings where key = 'default_project'")
+}
+
+server fn clear_default_project() -> map with db =
+    db.exec("delete from settings where key = 'default_project'")
+
+// Page, presets and name to start the editor with: the startup project
+// when one is marked, otherwise the starter page and built-in presets.
+fn startup_data(saved) -> map {
+    if saved == null {
+        return { page: starter_page(), presets: default_block_classes(), name: "" }
+    }
+    let data = json.parse(saved.body)
+    { page: data.page ?? data, presets: data.presets ?? default_block_classes(), name: saved.name }
+}
+
 component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_id: str, in_theme: bool) {
     let selected = node.id == selected_id
     let pos_tokens = split(node.classes ?? "", " ")
     let has_pos = contains(pos_tokens, "absolute") || contains(pos_tokens, "relative") || contains(pos_tokens, "fixed") || contains(pos_tokens, "sticky")
     let in_theme_now = in_theme || contains(pos_tokens, "theme-toggle")
     let menu_open = contains(pos_tokens, "navbar-menu") && open_nav_id != "" && nav_id == open_nav_id
-    let display_classes = if menu_open { (node.classes ?? "") | replace("hidden", "") } else { node.classes ?? "" }
+    let preview_classes = canvas_classes(node.classes ?? "")
+    let display_classes = if menu_open { preview_classes | replace("hidden", "") } else { preview_classes }
+    let extra_attrs = optional_params(node)
     let child_nav_id = if node.tag == "nav" { node.id } else { nav_id }
     let classes = `${display_classes} ${selected ? "ring-2 ring-indigo-500 ring-offset-2" : "hover:outline hover:outline-1 hover:outline-indigo-300"} ${selected && !has_pos ? "relative" : ""} cursor-grab active:cursor-grabbing`
     <div
@@ -242,6 +415,7 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
         data-element={node.tag}
         data-node-id={node.id}
         draggable="true"
+        {...extra_attrs}
         onclick={(e) => {
             e.stopPropagation()
             if contains(pos_tokens, "navbar-toggle") { choose("navbar-toggle|" + nav_id + "|" + node.id) }
@@ -289,39 +463,91 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
     </div>
 }
 
+component PageTreeNode(node: map, selected_id: str, choose) {
+    state expanded = true
+    let selected = node.id == selected_id
+    let has_children = len(node.children ?? []) > 0
+    let label = if (node.text ?? "") != "" { node.text } else if (node.placeholder ?? "") != "" { node.placeholder } else { node.id }
+    let classes = `${selected ? "bg-indigo-100 text-indigo-800" : "text-slate-600 hover:bg-slate-100"} flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`
+    <div>
+        <div class="flex items-center gap-1">
+            {if has_children {
+                <button
+                    class="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-slate-300 bg-white text-xs font-semibold leading-none text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                    title={expanded ? "Collapse" : "Expand"}
+                    aria-label={`${expanded ? "Collapse" : "Expand"} ${node.tag} element`}
+                    onclick={() => { expanded = !expanded }}
+                >{if expanded { "-" } else { "+" }}</button>
+            } else {
+                <span class="h-5 w-5 shrink-0"></span>
+            }}
+            <button class={classes} title={node.id} onclick={() => choose(node.id)}>
+                <span class={`shrink-0 font-mono text-[11px] ${selected ? "font-bold" : "font-semibold"}`}>{node.tag}</span>
+                <span class="min-w-0 flex-1 truncate text-xs">{label}</span>
+            </button>
+        </div>
+        {if has_children && expanded {
+            <div class="ml-3 border-l border-slate-200 pl-1">
+                {for child in node.children ?? [] =>
+                    <PageTreeNode node={child} selected_id={selected_id} choose={choose}/>
+                }
+            </div>
+        }}
+    </div>
+}
+
 component Studio() {
-    state page = starter_page()
-    state selected_id = "hero-title"
-    state draft_text = "Build beautiful pages visually."
-    state draft_classes = "mb-6 text-5xl font-bold tracking-tight text-slate-900"
-    state draft_tag = "h1"
+    state startup = load_startup_project()
+    state startup_data = startup_data(startup)
+    state page = startup_data.page
+    state selected_id = if len(startup_data.page) > 0 { startup_data.page[0].id } else { "" }
+    state draft_text = if len(startup_data.page) > 0 { startup_data.page[0].text ?? "" } else { "" }
+    state draft_classes = if len(startup_data.page) > 0 { startup_data.page[0].classes ?? "" } else { "" }
+    state draft_tag = if len(startup_data.page) > 0 { startup_data.page[0].tag ?? "div" } else { "div" }
     state html_source = ""
-    state show_source = false
+    state right_panel = "design"
+    state show_presets = false
+    state presets_backdrop = null
     state device = "desktop"
-    state project_name = "My Tailwind Page"
+    state project_name = if startup == null { "My Tailwind Page" } else { startup.name }
+    state default_project_name = if startup == null { "" } else { startup.name }
     state projects = live(load_projects)
     state notice = "Ready"
     state import_error = ""
     state navbar_open_id = ""
     state dark_mode = false
+    state block_presets = startup_data.presets
 
     let selected = find_node(page, selected_id)
+
+    // Effective preset classes for a palette block's root element:
+    // the user preset, or the built-in default when blank/missing.
+    let preset_classes = (kind) => {
+        let preset = block_presets[kind] ?? ""
+        if trim(preset) == "" { return default_block_classes()[kind] ?? "" }
+        preset
+    }
+
+    let set_preset = (kind, value) => {
+        block_presets = set(block_presets, kind, value)
+        notice = "Class preset updated."
+    }
 
     let add_block = (kind) => {
         let id = js("Designer.newId")
         let block =
             if kind == "heading" {
-                { id, tag: "h2", classes: "mb-4 text-3xl font-bold text-slate-900 dark:text-white", text: "New heading", children: [] }
+                { id, tag: "h2", classes: preset_classes("heading"), text: "New heading", children: [] }
             } else if kind == "text" {
-                { id, tag: "p", classes: "mb-4 text-base leading-7 text-slate-600 dark:text-slate-300", text: "Write your content here.", children: [] }
+                { id, tag: "p", classes: preset_classes("text"), text: "Write your content here.", children: [] }
             } else if kind == "button" {
-                { id, tag: "button", classes: "rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white", text: "Click me", children: [] }
+                { id, tag: "button", classes: preset_classes("button"), text: "Click me", children: [] }
             } else if kind == "image" {
-                { id, tag: "img", classes: "my-4 w-full rounded-xl", text: "", src: "https://placehold.co/900x360", alt: "Placeholder image", children: [] }
+                { id, tag: "img", classes: preset_classes("image"), text: "", src: "https://placehold.co/900x360", alt: "Placeholder image", children: [] }
             } else if kind == "navbar" {
                 {
                     id, tag: "nav",
-                    classes: "relative mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-4 text-white shadow-sm",
+                    classes: preset_classes("navbar"),
                     text: "",
                     children: [
                         { id: `${id}-brand`, tag: "a", href: "#", classes: "text-lg font-bold", text: "My Brand", children: [] },
@@ -343,7 +569,7 @@ component Studio() {
             } else if kind == "footer" {
                 {
                     id, tag: "footer",
-                    classes: "mt-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-5 text-sm text-slate-300 shadow-sm",
+                    classes: preset_classes("footer"),
                     text: "",
                     children: [
                         { id: `${id}-copyright`, tag: "p", classes: "", text: "© 2026 My Brand. All rights reserved.", children: [] },
@@ -357,7 +583,7 @@ component Studio() {
             } else if kind == "form" {
                 {
                     id, tag: "form", method: "post",
-                    classes: "my-6 w-full max-w-md rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900",
+                    classes: preset_classes("form"),
                     text: "",
                     children: [
                         { id: `${id}-title`, tag: "h2", classes: "mb-4 text-xl font-bold text-slate-900 dark:text-white", text: "Sign up", children: [] },
@@ -371,15 +597,15 @@ component Studio() {
                     ]
                 }
             } else if kind == "input" {
-                { id, tag: "input", type: "text", name: "", placeholder: "Your text", classes: "mb-4 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder-slate-500", text: "", children: [] }
+                { id, tag: "input", type: "text", name: "", placeholder: "Your text", classes: preset_classes("input"), text: "", children: [] }
             } else if kind == "label" {
-                { id, tag: "label", htmlFor: "", classes: "mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300", text: "Label", children: [] }
+                { id, tag: "label", htmlFor: "", classes: preset_classes("label"), text: "Label", children: [] }
             } else if kind == "div" {
-                { id, tag: "div", classes: "my-6 rounded-xl border border-dashed border-slate-300 p-8 dark:border-slate-600 dark:text-slate-300", text: "New div", children: [] }
+                { id, tag: "div", classes: preset_classes("div"), text: "New div", children: [] }
             } else if kind == "grid" {
                 {
                     id, tag: "div",
-                    classes: "my-6 grid grid-cols-2 gap-4",
+                    classes: preset_classes("grid"),
                     text: "",
                     children: [
                         { id: `${id}-cell-1`, tag: "div", classes: "rounded-lg border border-dashed border-slate-300 p-6 text-center text-slate-500 dark:border-slate-600 dark:text-slate-400", text: "Cell 1", children: [] },
@@ -391,7 +617,7 @@ component Studio() {
             } else if kind == "table" {
                 {
                     id, tag: "table",
-                    classes: "my-6 w-full border-collapse text-sm",
+                    classes: preset_classes("table"),
                     text: "",
                     children: [
                         { id: `${id}-thead`, tag: "thead", classes: "", text: "", children: [
@@ -416,13 +642,13 @@ component Studio() {
                     ]
                 }
             } else if kind == "anchor" {
-                { id, tag: "a", href: "#top", classes: "text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-400", text: "Anchor", children: [] }
+                { id, tag: "a", href: "#top", classes: preset_classes("anchor"), text: "Anchor", children: [] }
             } else if kind == "link" {
-                { id, tag: "a", href: "https://example.com", classes: "text-indigo-600 underline hover:text-indigo-500 dark:text-indigo-400", text: "Link text", children: [] }
+                { id, tag: "a", href: "https://example.com", classes: preset_classes("link"), text: "Link text", children: [] }
             } else if kind == "ul" {
                 {
                     id, tag: "ul",
-                    classes: "my-4 list-disc space-y-2 pl-6",
+                    classes: preset_classes("ul"),
                     text: "",
                     children: [
                         { id: `${id}-item-1`, tag: "li", classes: "", text: "List item 1", children: [] },
@@ -431,9 +657,9 @@ component Studio() {
                     ]
                 }
             } else if kind == "li" {
-                { id, tag: "li", classes: "", text: "List item", children: [] }
+                { id, tag: "li", classes: preset_classes("li"), text: "List item", children: [] }
             } else {
-                { id, tag: "section", classes: "my-6 rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900", text: "New section", children: [] }
+                { id, tag: "section", classes: preset_classes("section"), text: "New section", children: [] }
             }
         page = page + [block]
         selected_id = id
@@ -514,13 +740,33 @@ component Studio() {
         notice = "Design updated."
     }
 
+    let duplicate_selected = () => {
+        if selected_id != "" {
+            let clone_id = js("Designer.newId")
+            let duplicated = js("Designer.duplicateNode", page, selected_id, clone_id)
+            if duplicated != null {
+                page = duplicated
+                selected_id = clone_id
+                let n = find_node(page, clone_id)
+                if n != null {
+                    draft_text = n.text ?? ""
+                    draft_classes = n.classes ?? ""
+                    draft_tag = n.tag ?? "div"
+                }
+                notice = "Element duplicated."
+            } else {
+                notice = "Could not duplicate element."
+            }
+        }
+    }
+
     let export_html = () => {
         js("Designer.downloadText", "page.html", page_html(page), "text/html")
         notice = "HTML exported."
     }
 
     let export_json = () => {
-        js("Designer.downloadText", "page-design.json", json.stringify({ version: 1, framework: "tailwindcss", page }, true), "application/json")
+        js("Designer.downloadText", "page-design.json", json.stringify({ version: 1, framework: "tailwindcss", page, presets: block_presets }, true), "application/json")
         notice = "Editable JSON exported."
     }
 
@@ -536,7 +782,8 @@ component Studio() {
                 <div class="text-xs text-slate-500">Visual page designer · Quillo</div>
             </div>
             <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { page = starter_page(); selected_id = "hero-title"; notice = "Starter design restored." }}>Reset</button>
-            <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { html_source = page_html(page); show_source = !show_source }}>HTML source</button>
+            <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { show_presets = true }}>Default classes</button>
+            <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { html_source = page_html(page); right_panel = if right_panel == "html" { "design" } else { "html" } }}>HTML source</button>
             <button class="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white" onclick={export_html}>Export HTML</button>
             <button class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_json}>Export JSON</button>
             <button class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_quillo}>Export Quillo</button>
@@ -575,6 +822,7 @@ component Studio() {
                                 else {
                                     let data = json.parse(loaded.body)
                                     page = data.page ?? data
+                                    block_presets = data.presets ?? default_block_classes()
                                     project_name = loaded.name
                                     selected_id = page[0].id
                                     notice = `Loaded ${loaded.name}.`
@@ -585,6 +833,10 @@ component Studio() {
                                     let pid = p.id
                                     let pname = p.name
                                     remove_project(pid)
+                                    if pname == default_project_name {
+                                        clear_default_project()
+                                        default_project_name = ""
+                                    }
                                     projects = load_projects()
                                     notice = `Deleted ${pname}.`
                                 }
@@ -616,7 +868,7 @@ component Studio() {
                 </div>
                 <div class="min-h-[70vh] overflow-auto rounded-xl border border-slate-300 bg-[linear-gradient(#e5e7eb_1px,transparent_1px),linear-gradient(90deg,#e5e7eb_1px,transparent_1px)] bg-[size:20px_20px] p-5 md:p-8">
                     <div
-                        class={`${device == "mobile" ? "max-w-[390px]" : device == "tablet" ? "max-w-[768px]" : "max-w-[1200px]"} mx-auto min-h-[60vh] bg-white p-5 shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:bg-slate-950 ${dark_mode ? "dark" : ""}`}
+                        class={`${device == "mobile" ? "max-w-[390px]" : device == "tablet" ? "max-w-[768px]" : "max-w-[1200px]"} @container/studio-viewport mx-auto min-h-[60vh] bg-white shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:bg-slate-950 ${dark_mode ? "dark" : ""}`}
                         tabindex="0"
                         title="Drag elements to move them. Alt+Arrow keys move the selected element."
                         onclick={() => { selected_id = "" }}
@@ -638,9 +890,11 @@ component Studio() {
                             }
                         }}
                     >
-                        {for node in page =>
-                            <CanvasNode node={node} selected_id={selected_id} choose={choose} open_nav_id={navbar_open_id} nav_id={""} in_theme={false}/>
-                        }
+                        <div class="min-h-[60vh] p-5">
+                            {for node in page =>
+                                <CanvasNode node={node} selected_id={selected_id} choose={choose} open_nav_id={navbar_open_id} nav_id={""} in_theme={false}/>
+                            }
+                        </div>
                     </div>
                 </div>
                 <p class="mt-2 text-xs text-slate-500">{notice}</p>
@@ -648,11 +902,12 @@ component Studio() {
 
             <aside class="border-l bg-white p-4">
                 <div class="mb-4 flex gap-2 border-b pb-3">
-                    <button class={`${!show_source ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { show_source = false }}>Design</button>
-                    <button class={`${show_source ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { html_source = page_html(page); show_source = true }}>HTML</button>
+                    <button class={`${right_panel == "design" ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { right_panel = "design" }}>Design</button>
+                    <button class={`${right_panel == "html" ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { html_source = page_html(page); right_panel = "html" }}>HTML</button>
+                    <button class={`${right_panel == "tree" ? "bg-indigo-100 text-indigo-800" : "hover:bg-slate-100"} flex-1 rounded px-2 py-2 text-sm`} onclick={() => { right_panel = "tree" }}>Tree</button>
                 </div>
 
-                {if show_source {
+                {if right_panel == "html" {
                     <div>
                         <h2 class="mb-2 font-semibold">Edit HTML</h2>
                         <p class="mb-3 text-xs text-slate-500">Edit the markup, then apply it to the visual page model.</p>
@@ -666,13 +921,27 @@ component Studio() {
                                 else {
                                     page = parsed
                                     selected_id = page[0].id
-                                    show_source = false
+                                    right_panel = "design"
                                     import_error = ""
                                     notice = "HTML applied to the visual model."
                                 }
                             }
                         }}>Apply HTML</button>
                         {if import_error != "" { <p class="mt-2 text-sm text-red-600">{import_error}</p> }}
+                    </div>
+                } else if right_panel == "tree" {
+                    <div>
+                        <h2 class="mb-2 font-semibold">Page tree</h2>
+                        <p class="mb-3 text-xs text-slate-500">Select an element to highlight it on the canvas.</p>
+                        {if len(page) == 0 {
+                            <p class="text-sm text-slate-500">No elements on the page.</p>
+                        } else {
+                            <div class="space-y-0.5">
+                                {for node in page =>
+                                    <PageTreeNode node={node} selected_id={selected_id} choose={choose}/>
+                                }
+                            </div>
+                        }}
                     </div>
                 } else {
                     <div>
@@ -718,6 +987,14 @@ component Studio() {
 
                                 <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Tailwind classes</label>
                                 <textarea class="mb-4 w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" rows="6" bind:value={draft_classes} oninput={() => update_field("classes", draft_classes)}></textarea>
+
+                                <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Optional parameters</label>
+                                <textarea class="mb-1 w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" rows="3" value={optional_params_text(selected)} placeholder="required data-testid=name" onchange={(e) => {
+                                    let parsed = js("Designer.parseOptionalParams", e.target.value)
+                                    if parsed.error != "" { notice = parsed.error }
+                                    else { update_field("params", parsed.attributes) }
+                                }}></textarea>
+                                <p class="mb-4 text-xs text-slate-500">Additional HTML attributes. Dedicated fields and event handlers are not allowed.</p>
 
                                 <div>
                                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Width (px)</label>
@@ -792,6 +1069,8 @@ component Studio() {
                                     </div>
                                 }}
 
+                                <button class="mt-2 w-full rounded-lg border px-3 py-2 text-sm font-semibold hover:bg-slate-50" onclick={() => duplicate_selected()}>Duplicate selected element</button>
+
                                 <button class="mt-2 w-full rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50" onclick={() => {
                                     page = js("Designer.removeNode", page, selected_id)
                                     selected_id = if len(page) > 0 { page[0].id } else { "" }
@@ -806,13 +1085,22 @@ component Studio() {
                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Project name</label>
                     <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" bind:value={project_name}/>
                     <button class="w-full rounded-lg bg-emerald-600 px-3 py-2 text-sm font-semibold text-white" onclick={() => {
-                        let saved = save_project(project_name, json.stringify({ version: 1, page }))
+                        let saved = save_project(project_name, json.stringify({ version: 1, page, presets: block_presets }))
                         if is_err(saved) { notice = saved.error }
                         else {
                             projects = load_projects()
                             notice = `Saved ${saved.name}.`
                         }
                     }}>Save project to SQLite</button>
+                    <button class="mt-2 w-full rounded-lg border px-3 py-2 text-sm font-semibold hover:bg-slate-50" onclick={() => {
+                        let r = set_default_project(project_name)
+                        if is_err(r) { notice = r.error }
+                        else {
+                            default_project_name = r.value
+                            notice = `Default startup project set to ${r.value}.`
+                        }
+                    }}>Save as default startup project</button>
+                    {if default_project_name != "" { <p class="mt-2 text-xs text-slate-500">Opens on restart: {default_project_name}</p> }}
                 </div>
 
                 <div class="mt-4 border-t pt-4">
@@ -827,6 +1115,7 @@ component Studio() {
                                 if is_err(parsed) { notice = "Invalid JSON file." }
                                 else {
                                     page = parsed.page ?? parsed
+                                    block_presets = parsed.presets ?? default_block_classes()
                                     selected_id = page[0].id
                                     notice = "JSON project imported."
                                 }
@@ -837,6 +1126,38 @@ component Studio() {
             </aside>
         </div>
         <footer class="border-t bg-white px-4 py-2 text-xs text-slate-500">Quillo · JSON document model · Tailwind utility classes · HTML + JSON export</footer>
+
+        {if show_presets {
+            <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" onmount={(el) => { presets_backdrop = el }} onclick={(e) => { if e.target == presets_backdrop { show_presets = false } }} onkeydown={(e) => { if (e.key == "Escape") { show_presets = false } }}>
+                <div class="max-h-[88vh] w-full max-w-[520px] overflow-auto rounded-xl bg-white p-5 shadow-xl">
+                    <div class="mb-3 flex items-start justify-between gap-3">
+                        <div>
+                            <h2 class="text-base font-bold">Default classes</h2>
+                            <p class="mt-1 text-xs text-slate-500">Tailwind classes for each block's main element when added. Blank uses the built-in default. Saved with the project when you save it.</p>
+                        </div>
+                        <button class="shrink-0 rounded-lg border px-2 py-1 text-sm hover:bg-slate-50" onclick={() => { show_presets = false }}>Close</button>
+                    </div>
+                    <div class="space-y-3">
+                        {for p in block_kinds() =>
+                            <div>
+                                <label class="mb-1 block text-xs font-semibold text-slate-600">{p.label}</label>
+                                <input class="w-full rounded-lg border border-slate-300 px-2 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500" value={block_presets[p.kind] ?? ""} onchange={(e) => set_preset(p.kind, e.target.value)}/>
+                            </div>
+                        }
+                    </div>
+                    <button class="mt-4 w-full rounded-lg border px-2 py-2 text-sm hover:bg-slate-50" onclick={() => { block_presets = default_block_classes(); notice = "Class presets reset to built-in defaults." }}>Reset preset classes</button>
+                    <button class="mt-2 w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500" onclick={() => {
+                        let saved = save_project(project_name, json.stringify({ version: 1, page, presets: block_presets }))
+                        if is_err(saved) { notice = saved.error }
+                        else {
+                            projects = load_projects()
+                            show_presets = false
+                            notice = `Saved default classes to ${saved.name}.`
+                        }
+                    }}>Save changes</button>
+                </div>
+            </div>
+        }}
     </div>
 }
 

@@ -1,0 +1,47 @@
+test fn "Quillo export uses human-readable indentation"() {
+    let output = page_quillo([{
+        id: "wrapper",
+        tag: "section",
+        classes: "",
+        text: "",
+        children: [{
+            id: "message",
+            tag: "p",
+            classes: "",
+            text: "Hello",
+            children: []
+        }]
+    }])
+    let lines = split(output, "\n")
+    assert_eq(lines[3], "route GET / = <html lang=\"en\">")
+    assert_eq(lines[4], "    <head>")
+    assert_eq(lines[5], "        <meta charset=\"utf-8\"/>")
+    assert_eq(lines[10], "        <script>")
+    assert_eq(lines[11], "        (function () &#123;")
+    assert_eq(lines[12], "          var root = document.documentElement;")
+    assert_eq(lines[22], "        </script>")
+    assert_eq(lines[23], "    </head>")
+    assert_eq(lines[24], "    <body class=\"bg-slate-100 dark:bg-slate-950\">")
+    assert_eq(lines[25], "        <section class=\"\">")
+    assert_eq(lines[26], "            <p class=\"\">Hello</p>")
+    assert_eq(lines[27], "        </section>")
+    assert_eq(lines[28], "    </body>")
+    assert_eq(lines[29], "</html>")
+}
+
+test fn "Quillo export indents direct text alongside child elements"() {
+    let output = node_quillo_at({
+        id: "wrapper",
+        tag: "div",
+        classes: "",
+        text: "Introduction",
+        children: [{
+            id: "message",
+            tag: "p",
+            classes: "",
+            text: "Hello",
+            children: []
+        }]
+    }, "    ")
+    assert_eq(output, "    <div class=\"\">\n        Introduction\n        <p class=\"\">Hello</p>\n    </div>")
+}
