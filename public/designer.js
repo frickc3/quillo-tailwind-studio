@@ -270,6 +270,49 @@
     return target.mode + "|" + target.id;
   }
 
+  // --- Tree panel drops -------------------------------------------------------
+  // Tree rows are uniform-height list items, so drops resolve by pointer Y
+  // within the row: the top band inserts before, the bottom band after, and
+  // the middle band nests inside — but only for container rows, whose hint
+  // must never promise a drop move_node would refuse. Leaf rows fall back
+  // to the before/after midline. (The canvas dropTarget cannot be reused
+  // here: it resolves containers through their DOM descendants, and tree
+  // child rows live beside, not inside, the parent's row.)
+  function treeDropTarget(event) {
+    const el = event.currentTarget;
+    if (!el) return { mode: "before", id: "" };
+    const rect = el.getBoundingClientRect();
+    const ratio = rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5;
+    const mode =
+      containerTags.has(el.dataset.element) && ratio >= 0.25 && ratio <= 0.75
+        ? "inside"
+        : ratio < 0.5 ? "before" : "after";
+    return { mode, id: el.dataset.nodeId || "" };
+  }
+
+  function treeDropSpec(event) {
+    const target = treeDropTarget(event);
+    return target.mode + "|" + target.id;
+  }
+
+  // Row-scaled siblings of the canvas drop hints: a thin edge line means
+  // insert before/after, a thin ring means nest inside.
+  function treeDragOver(event) {
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = storedDragId && storedDragId.startsWith("palette:") ? "copy" : "move";
+    const el = event.currentTarget;
+    const mode = treeDropTarget(event).mode;
+    const shadow =
+      mode === "inside" ? "inset 0 0 0 2px #6366f1" :
+      mode === "before" ? "inset 0 2px 0 0 #6366f1" :
+      "inset 0 -2px 0 0 #6366f1";
+    if (hintEl === el && el.style.boxShadow === shadow) return;
+    clearDropHint();
+    hintEl = el;
+    hintShadow = el.style.boxShadow;
+    el.style.boxShadow = shadow;
+  }
+
   function clearDropHint() {
     if (hintEl) {
       hintEl.style.boxShadow = hintShadow;
@@ -315,73 +358,15 @@
   // Pointer drags on the selected node's handles. Moves only restyle the
   // node inline (no framework state change, so the drag cannot be broken by
   // a re-render); on pointerup (captured first, window capture phase) the
-  // resulting Tailwind classes are stashed for the component's pointerup
-  // handler to pick up via takePendingGeometry() and commit to the model.
+  // drag's raw result is stashed as JSON for the component's pointerup
+  // handler to pick up via takePendingGeometry() — the Quillo side then
+  // turns the numbers into Tailwind classes (with_size_classes /
+  // with_position_classes in main.qwe) and commits them to the model.
 
   let geomDrag = null;
   let pendingGeometry = null;
 
   const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-
-  function normSize(v) {
-    if (v === null || v === undefined) return null;
-    if (typeof v === "string") {
-      const t = v.trim().replace(/px$/, "");
-      if (t === "") return "";
-      const n = parseFloat(t);
-      return Number.isFinite(n) ? n : "";
-    }
-    return Number.isFinite(Number(v)) ? Number(v) : "";
-  }
-
-  // Replaces width/height sizing utilities for the axes being resized
-  // (null = leave that axis untouched, "" = clear it back to auto) with
-  // exact pixel classes.
-  function withSizeClasses(orig, w, h) {
-    w = normSize(w);
-    h = normSize(h);
-    let tokens = (orig || "").split(/\s+/).filter(Boolean);
-    tokens = tokens.filter(t => {
-      if (w !== null && /^(w-|min-w-|max-w-)/.test(t)) return false;
-      if (h !== null && /^(h-|min-h-|max-h-)/.test(t)) return false;
-      return true;
-    });
-    if (typeof w === "number") tokens.push(`w-[${Math.round(w)}px]`);
-    if (typeof h === "number") tokens.push(`h-[${Math.round(h)}px]`);
-    return tokens.join(" ");
-  }
-
-  function parseOffset(v) {
-    if (v === null || v === undefined) return null;
-    if (typeof v === "string") {
-      const t = v.trim().replace(/px$/, "");
-      if (t === "") return "";
-      const n = parseFloat(t);
-      return Number.isFinite(n) ? n : "";
-    }
-    return Number.isFinite(Number(v)) ? Number(v) : "";
-  }
-
-  // Replaces left/right/top/bottom offsets for the axes being set
-  // (null = leave that axis untouched, "" = clear it back to auto) and
-  // ensures a positioning class is present when an offset is written.
-  function withPositionClasses(orig, left, top) {
-    const L = parseOffset(left);
-    const T = parseOffset(top);
-    let tokens = (orig || "").split(/\s+/).filter(Boolean);
-    tokens = tokens.filter(t => {
-      if (L !== null && /^(left-|right-)/.test(t)) return false;
-      if (T !== null && /^(top-|bottom-)/.test(t)) return false;
-      return true;
-    });
-    const hasPos = tokens.some(t => ["static", "relative", "absolute", "fixed", "sticky"].includes(t));
-    if (!hasPos && ((L !== null && L !== "") || (T !== null && T !== ""))) {
-      tokens.push("relative");
-    }
-    if (L !== null && L !== "") tokens.push(`left-[${Math.round(L)}px]`);
-    if (T !== null && T !== "") tokens.push(`top-[${Math.round(T)}px]`);
-    return tokens.join(" ");
-  }
 
   function usedOffset(el, prop) {
     const v = parseFloat(getComputedStyle(el)[prop]);
@@ -431,17 +416,20 @@
       if (!geomDrag) return;
       const dx = e.clientX - geomDrag.startX;
       const dy = e.clientY - geomDrag.startY;
-      let classes;
+      // Stash the raw drag numbers (origClasses included); the Quillo side
+      // computes the resulting Tailwind classes from them.
       if (kind === "resize") {
         const w = dir.includes("e") ? clampNum(geomDrag.startW + dx, 24, 1600) :
           dir.includes("w") ? clampNum(geomDrag.startW - dx, 24, 1600) : null;
         const h = dir.includes("s") ? clampNum(geomDrag.startH + dy, 16, 1200) :
           dir.includes("n") ? clampNum(geomDrag.startH - dy, 16, 1200) : null;
-        classes = withSizeClasses(geomDrag.origClasses, w, h);
+        pendingGeometry = { kind: "resize", id: geomDrag.id, classes: geomDrag.origClasses, w, h };
       } else {
-        classes = withPositionClasses(geomDrag.origClasses, geomDrag.baseLeft + dx, geomDrag.baseTop + dy);
+        pendingGeometry = {
+          kind: "position", id: geomDrag.id, classes: geomDrag.origClasses,
+          left: geomDrag.baseLeft + dx, top: geomDrag.baseTop + dy
+        };
       }
-      pendingGeometry = { kind: geomDrag.kind, id: geomDrag.id, classes };
       restorePreview();
       window.removeEventListener("pointermove", geomDrag.move);
       window.removeEventListener("pointerup", geomDrag.up, true);
@@ -488,175 +476,19 @@
     if (!pendingGeometry) return null;
     const p = pendingGeometry;
     pendingGeometry = null;
-    return p.kind + "|" + p.id + "|" + p.classes;
+    // Raw drag numbers as JSON; the component computes the final Tailwind
+    // classes on the Quillo side (see the "geometry|" branch of choose).
+    return JSON.stringify(p);
   }
 
-  // Id of the sibling immediately before/after `id` within its parent list.
-  function neighborId(nodes, id, dir) {
-    function search(list) {
-      const arr = list || [];
-      for (let i = 0; i < arr.length; i++) {
-        if (arr[i].id === id) {
-          if (dir === "before") return i > 0 ? arr[i - 1].id : null;
-          return i < arr.length - 1 ? arr[i + 1].id : null;
-        }
-        const found = search(arr[i].children || []);
-        if (found) return found;
-      }
-      return null;
-    }
-    return id ? search(nodes) : null;
-  }
-
-  function removeNode(nodes, id) {
-    const result = [];
-    for (const node of nodes || []) {
-      if (node.id === id) continue;
-      result.push({ ...node, children: removeNode(node.children || [], id) });
-    }
-    return result;
-  }
-
-  // Moves nodes[draggedId] before/after/inside nodes[targetId], or to the
-  // end of the root list for mode "root" (targetId ignored). Returns the new
-  // tree, or null when the move is invalid (unknown ids, dropping a node on
-  // itself or into its own subtree, non-container "inside" target) so the
-  // caller can leave the page unchanged instead of losing the node.
-  function moveNode(nodes, draggedId, mode, targetId) {
-    if (!draggedId || draggedId === targetId) return null;
-    if (mode !== "before" && mode !== "after" && mode !== "inside" && mode !== "root") return null;
-
-    function find(list, id) {
-      for (const node of list || []) {
-        if (node.id === id) return node;
-        const found = find(node.children || [], id);
-        if (found) return found;
-      }
-      return null;
-    }
-    function contains(node, id) {
-      return node.id === id || (node.children || []).some(child => contains(child, id));
-    }
-    function count(list, id) {
-      let n = 0;
-      for (const node of list || []) {
-        if (node.id === id) n++;
-        n += count(node.children || [], id);
-      }
-      return n;
-    }
-
-    const moving = find(nodes, draggedId);
-    if (!moving) return null;
-
-    if (mode !== "root") {
-      const target = find(nodes, targetId);
-      if (!target) return null;
-      if (contains(moving, targetId)) return null;
-      if (mode === "inside" && !containerTags.has(target.tag)) return null;
-    }
-
-    function extract(list) {
-      const kept = [];
-      for (const node of list || []) {
-        if (node.id === draggedId) continue;
-        kept.push({ ...node, children: extract(node.children || []) });
-      }
-      return kept;
-    }
-    const clean = extract(nodes);
-
-    let result;
-    if (mode === "root") {
-      result = [...clean, moving];
-    } else if (mode === "inside") {
-      function insertInside(list) {
-        return (list || []).map(node =>
-          node.id === targetId
-            ? { ...node, children: [...(node.children || []), moving] }
-            : { ...node, children: insertInside(node.children || []) }
-        );
-      }
-      result = insertInside(clean);
-    } else {
-      function insertSibling(list) {
-        const out = [];
-        for (const node of list || []) {
-          if (node.id === targetId) {
-            if (mode === "before") out.push(moving);
-            out.push(node);
-            if (mode === "after") out.push(moving);
-          } else {
-            out.push({ ...node, children: insertSibling(node.children || []) });
-          }
-        }
-        return out;
-      }
-      result = insertSibling(clean);
-    }
-
-    // Never silently drop or duplicate the moved node.
-    return count(result, draggedId) === 1 ? result : null;
-  }
-
-  // Deep-copies nodes[id] (fresh ids for the whole subtree, cloneId for
-  // its root) and inserts the copy immediately after the original among
-  // its siblings. References inside the copy that point at nodes in the
-  // subtree (label htmlFor, in-page href "#<id>") are remapped to the new
-  // ids so e.g. a duplicated form's labels still target its own inputs.
-  // Returns the new tree, or null when id is unknown.
-  function duplicateNode(nodes, id, cloneId) {
-    if (!id || !cloneId) return null;
-
-    function find(list) {
-      for (const node of list || []) {
-        if (node.id === id) return node;
-        const found = find(node.children || []);
-        if (found) return found;
-      }
-      return null;
-    }
-    const original = find(nodes);
-    if (!original) return null;
-
-    const idMap = new Map();
-    function clone(node, isRoot) {
-      const nid = isRoot ? cloneId : newId();
-      idMap.set(node.id, nid);
-      return { ...node, id: nid, children: (node.children || []).map((c) => clone(c, false)) };
-    }
-    const copy = clone(original, true);
-    (function remap(node) {
-      if (node.htmlFor && idMap.has(node.htmlFor)) node.htmlFor = idMap.get(node.htmlFor);
-      if (typeof node.href === "string" && node.href.startsWith("#") && idMap.has(node.href.slice(1))) {
-        node.href = "#" + idMap.get(node.href.slice(1));
-      }
-      (node.children || []).forEach(remap);
-    })(copy);
-
-    function insertAfter(list) {
-      const out = [];
-      for (const node of list || []) {
-        out.push({ ...node, children: insertAfter(node.children || []) });
-        if (node.id === id) out.push(copy);
-      }
-      return out;
-    }
-    const result = insertAfter(nodes);
-
-    function count(list, nid) {
-      let n = 0;
-      for (const node of list || []) {
-        if (node.id === nid) n++;
-        n += count(node.children || [], nid);
-      }
-      return n;
-    }
-    return count(result, cloneId) === 1 ? result : null;
-  }
+  // Page-tree operations (move/remove/duplicate/neighbor lookup) and the
+  // size/position class math now live in main.qwe as Quillo functions next
+  // to the serializers; this file keeps only browser-API code: drag and
+  // drop, pointer geometry, DOM import, files, dialogs and downloads.
+  // newId stays internal (htmlToJson's fromElement mints ids for imported
+  // nodes); the editor itself uses uuid() on the Quillo side.
 
   globalThis.Designer = {
-    newId,
     downloadText,
     readFileText,
     confirmDelete,
@@ -672,14 +504,10 @@
     dragLeave,
     clearDropHint,
     endDrag,
-    neighborId,
-    withSizeClasses,
-    withPositionClasses,
+    treeDragOver,
+    treeDropSpec,
     startResize,
     startPosition,
-    takePendingGeometry,
-    removeNode,
-    moveNode,
-    duplicateNode
+    takePendingGeometry
   };
 })();

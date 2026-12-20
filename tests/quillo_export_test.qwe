@@ -45,3 +45,27 @@ test fn "Quillo export indents direct text alongside child elements"() {
     }, "    ")
     assert_eq(output, "    <div class=\"\">\n        Introduction\n        <p class=\"\">Hello</p>\n    </div>")
 }
+
+test fn "page_quillo_body is the page statements alone, flush left"() {
+    let page = [
+        {
+            id: "wrapper",
+            tag: "section",
+            classes: "p-4",
+            text: "",
+            children: [{
+                id: "message",
+                tag: "p",
+                classes: "",
+                text: "Hello",
+                children: []
+            }]
+        },
+        { id: "note", tag: "p", classes: "", text: "Bye", children: [] }
+    ]
+    let output = page_quillo_body(page)
+    assert_eq(output, "<section class=\"p-4\">\n    <p class=\"\">Hello</p>\n</section>\n<p class=\"\">Bye</p>")
+    assert(!contains(output, "route GET /"))
+    assert(!contains(output, "<html"))
+    assert(!contains(output, "</body>"))
+}

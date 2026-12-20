@@ -1,0 +1,132 @@
+// Tests for the page-tree operations and the size/position class math that
+// moved from designer.js into main.qwe.
+
+test fn "neighbor_id finds siblings before and after"() {
+    let tree = [
+        { id: "a", tag: "div", children: [] },
+        { id: "b", tag: "div", children: [
+            { id: "b1", tag: "div", children: [] },
+            { id: "b2", tag: "div", children: [] }
+        ] },
+        { id: "c", tag: "div", children: [] }
+    ]
+    assert_eq(neighbor_id(tree, "b", "before"), "a")
+    assert_eq(neighbor_id(tree, "b", "after"), "c")
+    assert_eq(neighbor_id(tree, "b1", "before"), null)
+    assert_eq(neighbor_id(tree, "b1", "after"), "b2")
+    assert_eq(neighbor_id(tree, "b2", "before"), "b1")
+    assert_eq(neighbor_id(tree, "b2", "after"), null)
+    assert_eq(neighbor_id(tree, "zz", "after"), null)
+    assert_eq(neighbor_id(tree, "", "after"), null)
+}
+
+test fn "remove_node prunes a node anywhere in the tree"() {
+    let tree = [
+        { id: "a", tag: "div", children: [{ id: "x", tag: "p", children: [] }] },
+        { id: "b", tag: "div", children: [] }
+    ]
+    let pruned = remove_node(tree, "x")
+    assert_eq(len(pruned), 2)
+    assert_eq(pruned[0].children, [])
+    assert_eq(remove_node(tree, "a"), [{ id: "b", tag: "div", children: [] }])
+}
+
+test fn "move_node inserts before, after and inside"() {
+    let tree = [
+        { id: "a", tag: "div", children: [] },
+        { id: "wrap", tag: "section", children: [
+            { id: "w1", tag: "div", children: [] },
+            { id: "w2", tag: "div", children: [] }
+        ] }
+    ]
+    let before = move_node(tree, "a", "before", "w2")
+    assert_eq(find_node(before, "wrap").children | map((n) => n.id), ["w1", "a", "w2"])
+    let after = move_node(tree, "a", "after", "w1")
+    assert_eq(find_node(after, "wrap").children | map((n) => n.id), ["w1", "a", "w2"])
+    let inside = move_node(tree, "a", "inside", "wrap")
+    assert_eq(find_node(inside, "wrap").children | map((n) => n.id), ["w1", "w2", "a"])
+    let nested = move_node(tree, "wrap", "inside", "a")
+    assert_eq(find_node(nested, "a").children | map((n) => n.id), ["wrap"])
+    assert_eq(len(nested), 1)
+}
+
+test fn "move_node refuses invalid moves without touching the tree"() {
+    let tree = [
+        { id: "a", tag: "div", children: [
+            { id: "b", tag: "div", children: [{ id: "c", tag: "p", children: [] }] }
+        ] }
+    ]
+    assert_eq(move_node(tree, "a", "inside", "b"), null)
+    assert_eq(move_node(tree, "a", "inside", "c"), null)
+    assert_eq(move_node(tree, "a", "after", "a"), null)
+    assert_eq(move_node(tree, "zz", "after", "a"), null)
+    assert_eq(move_node(tree, "a", "after", "zz"), null)
+    assert_eq(move_node(tree, "a", "sideways", "b"), null)
+    assert_eq(tree[0].children[0].id, "b")
+}
+
+test fn "move_node sends a nested node to the root end"() {
+    let tree = [
+        { id: "a", tag: "div", children: [] },
+        { id: "b", tag: "div", children: [{ id: "b1", tag: "p", children: [] }] }
+    ]
+    let moved = move_node(tree, "b1", "root", "")
+    assert_eq(moved | map((n) => n.id), ["a", "b", "b1"])
+    assert_eq(find_node(moved, "b").children, [])
+}
+
+test fn "duplicate_node deep-copies with fresh ids and remapped references"() {
+    let tree = [
+        { id: "form", tag: "form", children: [
+            { id: "lbl", tag: "label", htmlFor: "inp", children: [] },
+            { id: "inp", tag: "input", children: [] },
+            { id: "lnk", tag: "a", href: "#inp", children: [] }
+        ] },
+        { id: "tail", tag: "div", children: [] }
+    ]
+    let out = duplicate_node(tree, "form", "form2")
+    assert_eq(out | map((n) => n.id), ["form", "form2", "tail"])
+    let copy = out[1]
+    assert_eq(find_node([copy], "lbl"), null)
+    let lbl_copy = copy.children[0]
+    let inp_copy = copy.children[1]
+    let lnk_copy = copy.children[2]
+    assert_ne(lbl_copy.id, "lbl", "copied nodes get fresh ids")
+    assert_eq(lbl_copy.htmlFor, inp_copy.id)
+    assert_eq(lnk_copy.href, "#" + inp_copy.id)
+    assert_eq(out[0].children[0].htmlFor, "inp")
+    assert_eq(out[0].children[2].href, "#inp")
+}
+
+test fn "duplicate_node refuses unknown or blank ids"() {
+    let tree = [{ id: "a", tag: "div", children: [] }]
+    assert_eq(duplicate_node(tree, "zz", "c"), null)
+    assert_eq(duplicate_node(tree, "", "c"), null)
+    assert_eq(duplicate_node(tree, "a", ""), null)
+}
+
+test fn "with_size_classes swaps sizing utilities for exact pixels"() {
+    assert_eq(with_size_classes("w-full max-w-md h-screen p-4", "300", null), "h-screen p-4 w-[300px]")
+    assert_eq(with_size_classes("h-auto w-1/2", "300", 40), "w-[300px] h-[40px]")
+    assert_eq(with_size_classes("p-2 w-[100px]", "", null), "p-2")
+    assert_eq(with_size_classes("w-32", null, "50"), "w-32 h-[50px]")
+    assert_eq(with_size_classes("", "120.6px", null), "w-[121px]")
+    assert_eq(with_size_classes("p-4", "auto", null), "p-4")
+}
+
+test fn "with_position_classes writes offsets and guarantees a position class"() {
+    assert_eq(with_position_classes("p-4 flex", "120", "40"), "p-4 flex relative left-[120px] top-[40px]")
+    assert_eq(with_position_classes("absolute left-4 top-8 p-2", "120", null), "absolute top-8 p-2 left-[120px]")
+    assert_eq(with_position_classes("relative left-[5px] top-2", "", ""), "relative")
+    assert_eq(with_position_classes("sticky", "0", "0"), "sticky left-[0px] top-[0px]")
+    assert_eq(with_position_classes("p-4", "auto", null), "p-4")
+}
+
+test fn "geometry classes round trip through class_offset"() {
+    let cls = with_size_classes("p-4 w-full", "320", "48")
+    assert_eq(class_offset(cls, "w"), "320px")
+    assert_eq(class_offset(cls, "h"), "48px")
+    let pos = with_position_classes("flex", "10", "20")
+    assert_eq(class_offset(pos, "left"), "10px")
+    assert_eq(class_offset(pos, "top"), "20px")
+}

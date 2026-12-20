@@ -90,6 +90,24 @@ fn block_kinds() = [
     { kind: "image", label: "Image" }
 ]
 
+// The single source of truth for the editor's tag allowlist, shared by the
+// HTML serializer, the Quillo serializer and the tree operations below.
+// designer.js keeps its own copy only for DOM import (htmlToJson), which
+// parses markup in the browser.
+fn allowed_tags() -> list = [
+    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
+    "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"
+]
+
+// Tags that can hold children; move_node only allows "inside" drops on these.
+// designer.js mirrors this list as `containerTags` for its drop-target
+// geometry (dropTarget), which must run against the live DOM.
+fn container_tags() -> list = [
+    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
+]
+
 fn find_node(nodes: list, id: str) -> map | null {
     for n in nodes {
         if n.id == id { return n }
@@ -109,6 +127,168 @@ fn patch_nodes(nodes: list, id: str, field: str, value) -> list {
     )
 }
 
+// Id of the sibling immediately before/after `id` within its parent list,
+// or null when `id` is unknown or has no neighbor in that direction.
+fn neighbor_id(nodes: list, id: str, dir: str) -> str | null {
+    if id == "" { return null }
+    fn probe(list: list) -> str | null {
+        let arr = list ?? []
+        for [i, node] in enumerate(arr) {
+            if node.id == id {
+                if dir == "before" { return i > 0 ? arr[i - 1].id : null }
+                return i < len(arr) - 1 ? arr[i + 1].id : null
+            }
+            let found = probe(node.children ?? [])
+            if found != null { return found }
+        }
+        null
+    }
+    probe(nodes)
+}
+
+// The tree without nodes[id]; every kept node is a fresh copy.
+fn remove_node(nodes: list, id: str) -> list {
+    let result = []
+    for node in nodes ?? [] {
+        if node.id != id {
+            result = push(result, node + { children: remove_node(node.children ?? [], id) })
+        }
+    }
+    result
+}
+
+fn node_contains(node: map, id: str) -> bool =
+    node.id == id || any(node.children ?? [], (child) => node_contains(child, id))
+
+// How many nodes in the tree carry `id`; move_node and duplicate_node use
+// this to guarantee they never silently drop or duplicate a node.
+fn count_id(nodes: list, id: str) -> int {
+    let n = 0
+    for node in nodes ?? [] {
+        if node.id == id { n = n + 1 }
+        n = n + count_id(node.children ?? [], id)
+    }
+    n
+}
+
+fn extract_id(nodes: list, id: str) -> list {
+    let kept = []
+    for node in nodes ?? [] {
+        if node.id != id {
+            kept = push(kept, node + { children: extract_id(node.children ?? [], id) })
+        }
+    }
+    kept
+}
+
+fn insert_sibling(nodes: list, moving: map, target_id: str, mode: str) -> list {
+    let out = []
+    for node in nodes ?? [] {
+        if node.id == target_id {
+            if mode == "before" { out = push(out, moving) }
+            out = push(out, node)
+            if mode == "after" { out = push(out, moving) }
+        } else {
+            out = push(out, node + { children: insert_sibling(node.children ?? [], moving, target_id, mode) })
+        }
+    }
+    out
+}
+
+fn insert_inside(nodes: list, moving: map, target_id: str) -> list {
+    (nodes ?? []) | map((node) =>
+        if node.id == target_id {
+            node + { children: (node.children ?? []) + [moving] }
+        } else {
+            node + { children: insert_inside(node.children ?? [], moving, target_id) }
+        }
+    )
+}
+
+// Moves nodes[dragged_id] before/after/inside nodes[target_id], or to the
+// end of the root list for mode "root" (target_id ignored). Gives the new
+// tree, or null when the move is invalid (unknown ids, dropping a node on
+// itself or into its own subtree, non-container "inside" target) so the
+// caller can leave the page unchanged instead of losing the node.
+fn move_node(nodes: list, dragged_id: str, mode: str, target_id: str) -> list | null {
+    if dragged_id == "" || dragged_id == target_id { return null }
+    if !contains(["before", "after", "inside", "root"], mode) { return null }
+
+    let moving = find_node(nodes ?? [], dragged_id)
+    if moving == null { return null }
+
+    if mode != "root" {
+        let target = find_node(nodes ?? [], target_id)
+        if target == null { return null }
+        if node_contains(moving, target_id) { return null }
+        if mode == "inside" && !contains(container_tags(), target.tag) { return null }
+    }
+
+    let clean = extract_id(nodes ?? [], dragged_id)
+    let result =
+        if mode == "root" {
+            clean + [moving]
+        } else if mode == "inside" {
+            insert_inside(clean, moving, target_id)
+        } else {
+            insert_sibling(clean, moving, target_id, mode)
+        }
+
+    if count_id(result, dragged_id) == 1 { result } else { null }
+}
+
+// Maps every id in `node`'s subtree to a fresh id (the subtree root maps to
+// clone_id), for deep-copying a node with new ids throughout.
+fn new_ids_for(node: map, clone_id: str) -> map {
+    let m = set({}, node.id, clone_id)
+    for child in node.children ?? [] {
+        m = merge(m, new_ids_for(child, uuid()))
+    }
+    m
+}
+
+fn clone_with_ids(node: map, id_map: map) -> map =
+    node + {
+        id: id_map[node.id],
+        children: (node.children ?? []) | map((child) => clone_with_ids(child, id_map))
+    }
+
+// Remaps references inside a cloned subtree (label htmlFor, in-page href
+// "#<id>") to the copy's own ids so e.g. a duplicated form's labels still
+// target its own inputs. References to nodes outside the subtree stay.
+fn remap_refs(node: map, id_map: map) -> map {
+    let n = node
+    if (n.htmlFor ?? "") != "" && contains(id_map, n.htmlFor) {
+        n = set(n, "htmlFor", id_map[n.htmlFor])
+    }
+    if type_of(n.href) == "str" && starts_with(n.href, "#") && contains(id_map, re.replace(n.href, "^#", "")) {
+        n = set(n, "href", "#" + id_map[re.replace(n.href, "^#", "")])
+    }
+    n + { children: (n.children ?? []) | map((child) => remap_refs(child, id_map)) }
+}
+
+fn insert_after(nodes: list, id: str, copy: map) -> list {
+    let out = []
+    for node in nodes ?? [] {
+        out = push(out, node + { children: insert_after(node.children ?? [], id, copy) })
+        if node.id == id { out = push(out, copy) }
+    }
+    out
+}
+
+// Deep-copies nodes[id] (fresh ids for the whole subtree, clone_id for its
+// root) and inserts the copy immediately after the original among its
+// siblings. Gives the new tree, or null when id is unknown.
+fn duplicate_node(nodes: list, id: str, clone_id: str) -> list | null {
+    if id == "" || clone_id == "" { return null }
+    let original = find_node(nodes ?? [], id)
+    if original == null { return null }
+    let id_map = new_ids_for(original, clone_id)
+    let copy = remap_refs(clone_with_ids(original, id_map), id_map)
+    let result = insert_after(nodes ?? [], id, copy)
+    if count_id(result, clone_id) == 1 { result } else { null }
+}
+
 // Value of an arbitrary-value offset class such as left-[120px] ("120px"),
 // or "" when the class list has none for that axis.
 fn class_offset(classes: str, axis: str) -> str {
@@ -117,6 +297,60 @@ fn class_offset(classes: str, axis: str) -> str {
         if starts_with(t, prefix) { return t | replace(prefix, "") | replace("]", "") }
     }
     ""
+}
+
+// A size or offset given as a number, or as text like "120" / "120px":
+// null leaves that axis untouched, "" clears it back to auto, and anything
+// unparseable also clears it.
+fn norm_size(v) -> float | str | null {
+    if v == null { return null }
+    if type_of(v) == "str" {
+        let t = re.replace(trim(v), "px$", "")
+        if t == "" { return "" }
+        if !re.test(t, "^-?[0-9]*\\.?[0-9]+$") { return "" }
+        let n = float(t)
+        if is_err(n) { return "" }
+        return n
+    }
+    let n = float(v)
+    if is_err(n) { return "" }
+    n
+}
+
+// Replaces width/height sizing utilities for the axes being resized
+// (null = leave that axis untouched, "" = clear it back to auto) with exact
+// pixel classes.
+fn with_size_classes(orig: str, w, h) -> str {
+    let nw = norm_size(w)
+    let nh = norm_size(h)
+    let kept = split(orig ?? "", " ")
+        | filter((t) => t != "")
+        | filter((t) =>
+            !(nw != null && re.test(t, "^(w-|min-w-|max-w-)")) &&
+            !(nh != null && re.test(t, "^(h-|min-h-|max-h-)"))
+        )
+    let with_w = if type_of(nw) == "float" || type_of(nw) == "int" { push(kept, `w-[${round(nw)}px]`) } else { kept }
+    let with_h = if type_of(nh) == "float" || type_of(nh) == "int" { push(with_w, `h-[${round(nh)}px]`) } else { with_w }
+    join(with_h, " ")
+}
+
+// Replaces left/right/top/bottom offsets for the axes being set
+// (null = leave that axis untouched, "" = clear it back to auto) and ensures
+// a positioning class is present when an offset is written.
+fn with_position_classes(orig: str, left, top) -> str {
+    let nl = norm_size(left)
+    let nt = norm_size(top)
+    let kept = split(orig ?? "", " ")
+        | filter((t) => t != "")
+        | filter((t) =>
+            !(nl != null && re.test(t, "^(left-|right-)")) &&
+            !(nt != null && re.test(t, "^(top-|bottom-)"))
+        )
+    let has_pos = any(kept, (t) => contains(["static", "relative", "absolute", "fixed", "sticky"], t))
+    let with_pos = if !has_pos && ((nl != null && nl != "") || (nt != null && nt != "")) { push(kept, "relative") } else { kept }
+    let with_l = if nl != null && nl != "" { push(with_pos, `left-[${round(nl)}px]`) } else { with_pos }
+    let with_t = if nt != null && nt != "" { push(with_l, `top-[${round(nt)}px]`) } else { with_l }
+    join(with_t, " ")
 }
 
 // Converts viewport breakpoints to named container-query breakpoints for the
@@ -216,7 +450,7 @@ fn optional_params_text(n: map) -> str {
 }
 
 fn node_html(n: map) -> str {
-    let allowed = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li", "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"]
+    let allowed = allowed_tags()
     let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
     let cls = html_escape(n.classes ?? "")
     let text = html_escape(n.text ?? "")
@@ -278,7 +512,7 @@ ${body}
 // escaping as node_html, plus brace escaping because "{" starts an
 // expression in Quillo markup text.
 fn node_quillo_at(n: map, indent: str) -> str {
-    let allowed = ["div", "section", "header", "footer", "main", "nav", "article", "aside", "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li", "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"]
+    let allowed = allowed_tags()
     let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
     let cls = html_escape(n.classes ?? "")
     let text = html_escape(n.text ?? "") | replace("{", "&#123;") | replace("}", "&#125;")
@@ -313,6 +547,11 @@ ${indent}</${tag}>`
 }
 
 fn node_quillo(n: map) -> str = node_quillo_at(n, "")
+
+// The page as Quillo markup statements alone — no program wrapper, head or
+// body, and not runnable — for the Quillo source modal display.
+fn page_quillo_body(nodes: list) -> str =
+    (nodes ?? []) | map(node_quillo) | join("\n")
 
 // A complete, runnable Quillo program that serves the design as a static page.
 fn page_quillo(nodes: list) -> str {
@@ -423,6 +662,13 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
             else { choose(node.id) }
         }}
         ondragstart={(e) => { e.stopPropagation(); js("Designer.startDrag", e, node.id) }}
+        // dragenter must be cancelled too, not just dragover: Chrome fires
+        // dragover only on mouse movement, so a pointer that enters a target
+        // and then holds still (aiming at a drop position) would release
+        // without the target ever being validated, and the drop would be
+        // lost. Cancelling dragenter accepts the target the moment the
+        // pointer enters it, and reusing dragOver paints the hint at once.
+        ondragenter={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.dragOver", e) }}
         ondragover={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.dragOver", e) }}
         ondragleave={(e) => { e.stopPropagation(); js("Designer.dragLeave", e) }}
         ondrop={(e) => {
@@ -439,10 +685,15 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
         }}
         ondragend={(e) => { e.stopPropagation(); js("Designer.endDrag", e) }}
     >
+        // The text/placeholder span must not exist when empty: a grid or
+        // flex parent turns every element child into a grid/flex item, so an
+        // empty span would steal the first cell (or add a phantom gap before
+        // the first child). The serializers emit nothing for empty text;
+        // this keeps the canvas faithful to the exports.
         {if node.tag == "input" {
-            <span class="text-slate-400">{node.placeholder ?? ""}</span>
+            {if (node.placeholder ?? "") != "" { <span class="text-slate-400">{node.placeholder ?? ""}</span> }}
         } else {
-            <span>{node.text}</span>
+            {if (node.text ?? "") != "" { <span>{node.text}</span> }}
         }}
         {for child in node.children ?? [] =>
             <CanvasNode node={child} selected_id={selected_id} choose={choose} open_nav_id={open_nav_id} nav_id={child_nav_id} in_theme={in_theme_now}/>
@@ -463,20 +714,56 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
     </div>
 }
 
-component PageTreeNode(node: map, selected_id: str, choose) {
-    state expanded = true
+component PageTreeNode(node: map, selected_id: str, choose, collapsed_ids: list) {
+    // Expansion is tracked in the Studio state as a list of collapsed ids, not
+    // locally: it must survive reorders and be expandable from outside (an
+    // inside-drop into a collapsed row auto-expands it in choose's move/add
+    // branches).
+    let expanded = !contains(collapsed_ids, node.id)
     let selected = node.id == selected_id
     let has_children = len(node.children ?? []) > 0
     let label = if (node.text ?? "") != "" { node.text } else if (node.placeholder ?? "") != "" { node.placeholder } else { node.id }
     let classes = `${selected ? "bg-indigo-100 text-indigo-800" : "text-slate-600 hover:bg-slate-100"} flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`
     <div>
-        <div class="flex items-center gap-1">
+        // The whole row strip is both the drag handle and the drop target:
+        // draggable lives on the div, not the select button (Safari refuses
+        // to HTML5-drag button elements), and drops resolve before/after/
+        // inside by the pointer's height within the row (treeDropTarget in
+        // designer.js). Palette and canvas drags speak the same id protocol,
+        // so they drop here too.
+        <div
+            class="flex cursor-grab items-center gap-1 active:cursor-grabbing"
+            data-element={node.tag}
+            data-node-id={node.id}
+            draggable="true"
+            ondragstart={(e) => { e.stopPropagation(); js("Designer.startDrag", e, node.id) }}
+            // Cancel dragenter as well as dragover (see CanvasNode): rows are
+            // small enough that users stop the pointer to aim at a drop band,
+            // and a stationary release without a cancelled dragenter never
+            // delivers the drop.
+            ondragenter={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.treeDragOver", e) }}
+            ondragover={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.treeDragOver", e) }}
+            ondragleave={(e) => { e.stopPropagation(); js("Designer.dragLeave", e) }}
+            ondrop={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                let dragged = js("Designer.getDrag", e)
+                let spec = js("Designer.treeDropSpec", e)
+                js("Designer.clearDropHint")
+                js("Designer.endDrag", e)
+                if dragged != null {
+                    if starts_with(dragged, "palette:") { choose("add|" + (dragged | replace("palette:", "")) + "|" + spec) }
+                    else { choose("move|" + dragged + "|" + spec) }
+                }
+            }}
+            ondragend={(e) => { e.stopPropagation(); js("Designer.endDrag", e) }}
+        >
             {if has_children {
                 <button
                     class="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-slate-300 bg-white text-xs font-semibold leading-none text-slate-500 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                     title={expanded ? "Collapse" : "Expand"}
                     aria-label={`${expanded ? "Collapse" : "Expand"} ${node.tag} element`}
-                    onclick={() => { expanded = !expanded }}
+                    onclick={() => { choose("tree-toggle|" + node.id) }}
                 >{if expanded { "-" } else { "+" }}</button>
             } else {
                 <span class="h-5 w-5 shrink-0"></span>
@@ -489,7 +776,7 @@ component PageTreeNode(node: map, selected_id: str, choose) {
         {if has_children && expanded {
             <div class="ml-3 border-l border-slate-200 pl-1">
                 {for child in node.children ?? [] =>
-                    <PageTreeNode node={child} selected_id={selected_id} choose={choose}/>
+                    <PageTreeNode node={child} selected_id={selected_id} choose={choose} collapsed_ids={collapsed_ids}/>
                 }
             </div>
         }}
@@ -508,6 +795,9 @@ component Studio() {
     state right_panel = "design"
     state show_presets = false
     state presets_backdrop = null
+    state quillo_source = ""
+    state show_quillo_source = false
+    state quillo_backdrop = null
     state device = "desktop"
     state project_name = if startup == null { "My Tailwind Page" } else { startup.name }
     state default_project_name = if startup == null { "" } else { startup.name }
@@ -516,6 +806,7 @@ component Studio() {
     state import_error = ""
     state navbar_open_id = ""
     state dark_mode = false
+    state collapsed_ids = []
     state block_presets = startup_data.presets
 
     let selected = find_node(page, selected_id)
@@ -534,7 +825,7 @@ component Studio() {
     }
 
     let add_block = (kind) => {
-        let id = js("Designer.newId")
+        let id = uuid()
         let block =
             if kind == "heading" {
                 { id, tag: "h2", classes: preset_classes("heading"), text: "New heading", children: [] }
@@ -674,26 +965,48 @@ component Studio() {
             let bits = split(id, "|")
             add_block(bits[1])
             if bits[2] != "root" {
-                let moved = js("Designer.moveNode", page, selected_id, bits[2], bits[3])
-                if moved != null { page = moved }
+                let moved = move_node(page, selected_id, bits[2], bits[3])
+                if moved != null {
+                    page = moved
+                    // An inside-add into a collapsed row must reveal the
+                    // new element, or it looks like the drop was lost.
+                    if bits[2] == "inside" && contains(collapsed_ids, bits[3]) {
+                        collapsed_ids = remove(collapsed_ids, bits[3])
+                    }
+                }
             }
         } else if starts_with(id, "geometry|") {
-            let bits = split(id, "|")
-            page = patch_nodes(page, bits[2], "classes", bits[3])
-            selected_id = bits[2]
-            let n = find_node(page, bits[2])
-            if n != null {
-                draft_text = n.text ?? ""
-                draft_classes = n.classes ?? ""
-                draft_tag = n.tag ?? "div"
+            // The payload is raw drag numbers as JSON (see takePendingGeometry
+            // in designer.js); the Tailwind classes are computed here so all
+            // class math lives on the Quillo side.
+            let g = json.parse(re.replace(id, "^geometry\\|", ""))
+            if !is_err(g) {
+                let classes = if g.kind == "resize" {
+                    with_size_classes(g.classes ?? "", g.w, g.h)
+                } else {
+                    with_position_classes(g.classes ?? "", g.left, g.top)
+                }
+                page = patch_nodes(page, g.id, "classes", classes)
+                selected_id = g.id
+                let n = find_node(page, g.id)
+                if n != null {
+                    draft_text = n.text ?? ""
+                    draft_classes = n.classes ?? ""
+                    draft_tag = n.tag ?? "div"
+                }
+                notice = if g.kind == "resize" { "Element resized." } else { "Element positioned." }
             }
-            notice = if bits[1] == "resize" { "Element resized." } else { "Element positioned." }
         } else if starts_with(id, "move|") {
             let bits = split(id, "|")
-            let moved = js("Designer.moveNode", page, bits[1], bits[2], bits[3])
+            let moved = move_node(page, bits[1], bits[2], bits[3])
             if moved != null {
                 page = moved
                 selected_id = bits[1]
+                // Dropping inside a collapsed tree row auto-expands it so
+                // the moved element is visible where it landed.
+                if bits[2] == "inside" && contains(collapsed_ids, bits[3]) {
+                    collapsed_ids = remove(collapsed_ids, bits[3])
+                }
                 let n = find_node(page, bits[1])
                 if n != null {
                     draft_text = n.text ?? ""
@@ -724,6 +1037,16 @@ component Studio() {
                 draft_classes = n.classes ?? ""
                 draft_tag = n.tag ?? "div"
             }
+        } else if starts_with(id, "tree-toggle|") {
+            // Expand/collapse from the tree panel; expansion is kept as the
+            // ids of collapsed rows so it survives reorders and can be
+            // cleared from outside (auto-expand after inside-drops).
+            let bits = split(id, "|")
+            if contains(collapsed_ids, bits[1]) {
+                collapsed_ids = remove(collapsed_ids, bits[1])
+            } else {
+                collapsed_ids = push(collapsed_ids, bits[1])
+            }
         } else {
             selected_id = id
             let n = find_node(page, id)
@@ -742,8 +1065,8 @@ component Studio() {
 
     let duplicate_selected = () => {
         if selected_id != "" {
-            let clone_id = js("Designer.newId")
-            let duplicated = js("Designer.duplicateNode", page, selected_id, clone_id)
+            let clone_id = uuid()
+            let duplicated = duplicate_node(page, selected_id, clone_id)
             if duplicated != null {
                 page = duplicated
                 selected_id = clone_id
@@ -784,6 +1107,7 @@ component Studio() {
             <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { page = starter_page(); selected_id = "hero-title"; notice = "Starter design restored." }}>Reset</button>
             <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { show_presets = true }}>Default classes</button>
             <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { html_source = page_html(page); right_panel = if right_panel == "html" { "design" } else { "html" } }}>HTML source</button>
+            <button class="rounded-lg border px-3 py-2 text-sm hover:bg-slate-50" onclick={() => { quillo_source = page_quillo_body(page); show_quillo_source = true }}>Quillo source</button>
             <button class="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white" onclick={export_html}>Export HTML</button>
             <button class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_json}>Export JSON</button>
             <button class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_quillo}>Export Quillo</button>
@@ -874,10 +1198,11 @@ component Studio() {
                         onclick={() => { selected_id = "" }}
                         onkeydown={(e) => {
                             if (e.key == "Escape" || e.key == "Enter" || e.key == " ") { e.preventDefault(); selected_id = "" }
-                            else if (e.altKey && e.key == "ArrowUp") { e.preventDefault(); let t = js("Designer.neighborId", page, selected_id, "before"); if (t != null) { choose("move|" + selected_id + "|before|" + t) } }
-                            else if (e.altKey && e.key == "ArrowDown") { e.preventDefault(); let t = js("Designer.neighborId", page, selected_id, "after"); if (t != null) { choose("move|" + selected_id + "|after|" + t) } }
+                            else if (e.altKey && e.key == "ArrowUp") { e.preventDefault(); let t = neighbor_id(page, selected_id, "before"); if (t != null) { choose("move|" + selected_id + "|before|" + t) } }
+                            else if (e.altKey && e.key == "ArrowDown") { e.preventDefault(); let t = neighbor_id(page, selected_id, "after"); if (t != null) { choose("move|" + selected_id + "|after|" + t) } }
                         }}
                         ondragover={(e) => { e.preventDefault(); js("Designer.canvasDragOver", e) }}
+                        ondragenter={(e) => { e.preventDefault(); js("Designer.canvasDragOver", e) }}
                         ondrop={(e) => {
                             e.preventDefault()
                             let dragged = js("Designer.getDrag", e)
@@ -932,14 +1257,37 @@ component Studio() {
                 } else if right_panel == "tree" {
                     <div>
                         <h2 class="mb-2 font-semibold">Page tree</h2>
-                        <p class="mb-3 text-xs text-slate-500">Select an element to highlight it on the canvas.</p>
+                        <p class="mb-3 text-xs text-slate-500">Drag rows to reorder — above, below, or inside a container row. Click a row to select it on the canvas. Palette blocks can also be dropped here.</p>
                         {if len(page) == 0 {
                             <p class="text-sm text-slate-500">No elements on the page.</p>
                         } else {
-                            <div class="space-y-0.5">
-                                {for node in page =>
-                                    <PageTreeNode node={node} selected_id={selected_id} choose={choose}/>
-                                }
+                            <div>
+                                <div class="space-y-0.5">
+                                    {for node in page =>
+                                        <PageTreeNode node={node} selected_id={selected_id} choose={choose} collapsed_ids={collapsed_ids}/>
+                                    }
+                                </div>
+                                // Moves an element to the end of the page, without
+                                // aiming at the last row's bottom band. Reuses the
+                                // canvas root drop hints (canvasDragOver paints and
+                                // clears them; the zone itself is the root target).
+                                <div
+                                    class="mt-3 rounded-lg border border-dashed border-slate-300 px-3 py-2.5 text-center text-xs text-slate-400"
+                                    ondragenter={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.canvasDragOver", e) }}
+                                    ondragover={(e) => { e.preventDefault(); e.stopPropagation(); js("Designer.canvasDragOver", e) }}
+                                    ondragleave={(e) => { e.stopPropagation(); js("Designer.dragLeave", e) }}
+                                    ondrop={(e) => {
+                                        e.preventDefault()
+                                        e.stopPropagation()
+                                        let dragged = js("Designer.getDrag", e)
+                                        js("Designer.clearDropHint")
+                                        js("Designer.endDrag", e)
+                                        if dragged != null {
+                                            if starts_with(dragged, "palette:") { choose("add|" + (dragged | replace("palette:", "")) + "|root|") }
+                                            else { choose("move|" + dragged + "|root|") }
+                                        }
+                                    }}
+                                >Drop here to move to the end of the page</div>
                             </div>
                         }}
                     </div>
@@ -998,13 +1346,13 @@ component Studio() {
 
                                 <div>
                                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Width (px)</label>
-                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "w")} placeholder="auto" onchange={(e) => { let h = class_offset(selected.classes ?? "", "h"); let c = js("Designer.withSizeClasses", selected.classes ?? "", e.target.value, h == "" ? null : h); draft_classes = c; update_field("classes", c) }}/>
+                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "w")} placeholder="auto" onchange={(e) => { let h = class_offset(selected.classes ?? "", "h"); let c = with_size_classes(selected.classes ?? "", e.target.value, h == "" ? null : h); draft_classes = c; update_field("classes", c) }}/>
                                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Height (px)</label>
-                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "h")} placeholder="auto" onchange={(e) => { let w = class_offset(selected.classes ?? "", "w"); let c = js("Designer.withSizeClasses", selected.classes ?? "", w == "" ? null : w, e.target.value); draft_classes = c; update_field("classes", c) }}/>
+                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "h")} placeholder="auto" onchange={(e) => { let w = class_offset(selected.classes ?? "", "w"); let c = with_size_classes(selected.classes ?? "", w == "" ? null : w, e.target.value); draft_classes = c; update_field("classes", c) }}/>
                                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Left offset (px)</label>
-                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "left")} placeholder="auto" onchange={(e) => { let t = class_offset(selected.classes ?? "", "top"); let c = js("Designer.withPositionClasses", selected.classes ?? "", e.target.value, t == "" ? null : t); draft_classes = c; update_field("classes", c) }}/>
+                                    <input class="mb-2 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "left")} placeholder="auto" onchange={(e) => { let t = class_offset(selected.classes ?? "", "top"); let c = with_position_classes(selected.classes ?? "", e.target.value, t == "" ? null : t); draft_classes = c; update_field("classes", c) }}/>
                                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Top offset (px)</label>
-                                    <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "top")} placeholder="auto" onchange={(e) => { let t = class_offset(selected.classes ?? "", "left"); let c = js("Designer.withPositionClasses", selected.classes ?? "", t == "" ? null : t, e.target.value); draft_classes = c; update_field("classes", c) }}/>
+                                    <input class="mb-4 w-full rounded-lg border border-slate-300 p-2 text-sm" value={class_offset(selected.classes ?? "", "top")} placeholder="auto" onchange={(e) => { let t = class_offset(selected.classes ?? "", "left"); let c = with_position_classes(selected.classes ?? "", t == "" ? null : t, e.target.value); draft_classes = c; update_field("classes", c) }}/>
                                 </div>
 
                                 {if draft_tag == "a" {
@@ -1072,7 +1420,7 @@ component Studio() {
                                 <button class="mt-2 w-full rounded-lg border px-3 py-2 text-sm font-semibold hover:bg-slate-50" onclick={() => duplicate_selected()}>Duplicate selected element</button>
 
                                 <button class="mt-2 w-full rounded-lg border border-red-200 px-3 py-2 text-sm font-semibold text-red-600 hover:bg-red-50" onclick={() => {
-                                    page = js("Designer.removeNode", page, selected_id)
+                                    page = remove_node(page, selected_id)
                                     selected_id = if len(page) > 0 { page[0].id } else { "" }
                                     notice = "Element removed."
                                 }}>Delete selected element</button>
@@ -1155,6 +1503,27 @@ component Studio() {
                             notice = `Saved default classes to ${saved.name}.`
                         }
                     }}>Save changes</button>
+                </div>
+            </div>
+        }}
+
+        {if show_quillo_source {
+            // Display-only companion to the HTML source editor: the page as
+            // the runnable Quillo program that Export Quillo downloads.
+            <div class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" onmount={(el) => { quillo_backdrop = el }} onclick={(e) => { if e.target == quillo_backdrop { show_quillo_source = false } }} onkeydown={(e) => { if (e.key == "Escape") { show_quillo_source = false } }}>
+                <div class="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-white p-5 shadow-xl" tabindex="0">
+                    <div class="mb-3 flex items-start justify-between gap-3">
+                        <div>
+                            <h2 class="text-base font-bold">Quillo source</h2>
+                            <p class="mt-1 text-xs text-slate-500">The elements of the page as Quillo markup statements — the body of what the Export Quillo button downloads as page.qwe. Not runnable on its own.</p>
+                        </div>
+                        <button class="shrink-0 rounded-lg border px-2 py-1 text-sm hover:bg-slate-50" onclick={() => { show_quillo_source = false }}>Close</button>
+                    </div>
+                    <pre class="min-h-0 flex-1 overflow-auto rounded-lg bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-100">{quillo_source}</pre>
+                    <button class="mt-3 w-full rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white hover:bg-indigo-500" onclick={() => {
+                        let copied = js("navigator.clipboard.writeText", quillo_source)
+                        notice = if is_err(copied) { "Could not copy — select the source and copy manually." } else { "Quillo source copied to the clipboard." }
+                    }}>Copy source</button>
                 </div>
             </div>
         }}
