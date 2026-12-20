@@ -31,3 +31,42 @@ test fn "optional attributes round trip to inspector text"() {
     let node = { params: { "data-testid": "name", required: "" } }
     assert_eq(optional_params_text(node), "data-testid=\"name\"\nrequired")
 }
+
+test fn "buttons accept onClick; every other tag still rejects it"() {
+    let button = { tag: "button", params: { onclick: "alert('hi')" } }
+    assert_eq(optional_params(button), { onclick: "alert('hi')" })
+    let camel = { tag: "button", params: { onClick: "alert('hi')" } }
+    assert_eq(optional_params(camel), { onClick: "alert('hi')" })
+    let link = { tag: "a", params: { onclick: "alert('no')", onClick: "no" } }
+    assert_eq(optional_params(link), {})
+}
+
+test fn "button onClick is serialized into the HTML and Quillo exports"() {
+    let node = {
+        id: "cta",
+        tag: "button",
+        classes: "px-4",
+        text: "Go",
+        type: "button",
+        params: { onclick: "alert('Go!')" },
+        children: []
+    }
+    let expected = "<button class=\"px-4\" type=\"button\" onclick=\"alert(&#39;Go!&#39;)\">Go</button>"
+    assert_eq(node_html(node), expected)
+    assert_eq(node_quillo(node), expected)
+}
+
+test fn "button onClick round trips to inspector text"() {
+    let node = { tag: "button", params: { onclick: "alert('Go!')" } }
+    assert_eq(optional_params_text(node), "onclick=\"alert(&#39;Go!&#39;)\"")
+}
+
+test fn "canvas params drop event handlers but keep the rest"() {
+    let node = { tag: "button", params: { onclick: "alert('hi')", onClick: "no", "data-testid": "cta" } }
+    assert_eq(canvas_params(node), { "data-testid": "cta" })
+}
+
+test fn "the component name field is reserved from optional params"() {
+    let node = { tag: "component", params: { component: "pi_help_modal", "data-testid": "slot" } }
+    assert_eq(optional_params(node), { "data-testid": "slot" })
+}

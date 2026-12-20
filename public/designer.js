@@ -3,6 +3,7 @@
 
   const allowed = new Set([
     "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "component",
     "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
     "form", "input", "label",
     "table", "thead", "tbody", "tr", "th", "td"
@@ -13,26 +14,32 @@
 
   const reservedOptionalParams = new Set([
     "class", "id", "href", "src", "alt", "action", "method", "type",
-    "name", "placeholder", "value", "for", "data-element", "data-node-id",
-    "data-theme-toggle", "draggable", "key"
+    "name", "placeholder", "value", "for", "component", "data-element",
+    "data-node-id", "data-theme-toggle", "draggable", "key"
   ]);
 
-  function optionalParamError(name) {
+  // `tag` is the element being edited/imported: buttons may carry an inline
+  // onClick handler, the one on* attribute accepted. Names arrive here
+  // already lowercased (HTML parsing is case-insensitive for attribute names).
+  function optionalParamError(name, tag = "") {
     if (!/^[a-z_:][a-z0-9:_.-]*$/.test(name)) {
       return `"${name}" is not a valid lowercase HTML attribute name.`;
     }
-    if (name.startsWith("on")) return "Event-handler attributes are not allowed.";
+    if (name.startsWith("on")) {
+      if (tag === "button" && name === "onclick") return "";
+      return "Event-handler attributes are not allowed (buttons may use onClick).";
+    }
     if (reservedOptionalParams.has(name)) {
       return `"${name}" has a dedicated field or is reserved by the editor.`;
     }
     return "";
   }
 
-  function importedOptionalParams(element) {
+  function importedOptionalParams(element, tag) {
     const params = {};
     for (const attr of element.attributes) {
       const name = attr.name.toLowerCase();
-      if (!optionalParamError(name)) params[name] = attr.value;
+      if (!optionalParamError(name, tag)) params[name] = attr.value;
     }
     return params;
   }
@@ -40,7 +47,7 @@
   // Parse HTML-style attributes without inserting the result into the page.
   // Returning strings for every value also preserves boolean attributes: their
   // empty value is serialized as name="", which has the same HTML semantics.
-  function parseOptionalParams(source) {
+  function parseOptionalParams(source, tag = "") {
     const template = document.createElement("template");
     template.innerHTML = `<div ${source}></div>`;
     const element = template.content.firstElementChild;
@@ -52,7 +59,7 @@
     const attributes = {};
     for (const attr of element.attributes) {
       const name = attr.name.toLowerCase();
-      const error = optionalParamError(name);
+      const error = optionalParamError(name, tag);
       if (error) return { attributes: {}, error };
       attributes[name] = attr.value;
     }
@@ -79,10 +86,25 @@
     return globalThis.confirm(`Delete "${name}"? This cannot be undone.`);
   }
 
+  // The Component palette block's name, user defined at insertion. Cancel
+  // and empty input both yield "" so the Quillo side can abort the insert
+  // without telling the two apart.
+  function promptComponentName() {
+    return globalThis.prompt("Component name (e.g. pi_help_modal)") ?? "";
+  }
+
   function fromElement(element) {
-    const tag = allowed.has(element.tagName.toLowerCase())
-      ? element.tagName.toLowerCase()
-      : "div";
+    const raw = element.tagName.toLowerCase();
+    let tag = allowed.has(raw) ? raw : "div";
+    // Unknown lowercase-identifier tags import as component invocations —
+    // what the studio exports for named components — instead of collapsing
+    // to div, so the studio's own HTML round-trips. Anything else unknown
+    // still becomes div.
+    let component = "";
+    if (!allowed.has(raw) && /^[a-z_][a-z0-9_]*$/.test(raw)) {
+      tag = "component";
+      component = raw;
+    }
     const attrs = {};
     for (const name of ["id", "href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for"]) {
       const value = element.getAttribute(name);
@@ -96,9 +118,10 @@
     return {
       id: newId(),
       tag,
+      ...(component ? { component } : {}),
       classes: element.getAttribute("class") || "",
       text: directText,
-      params: importedOptionalParams(element),
+      params: importedOptionalParams(element, tag),
       ...attrs,
       children: [...element.children].map(fromElement)
     };
@@ -110,7 +133,8 @@
   }
 
   const containerTags = new Set([
-    "div", "section", "header", "footer", "main", "nav", "article", "aside", "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
+    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "component", "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
   ]);
 
   let storedDragId = null;
@@ -492,6 +516,7 @@
     downloadText,
     readFileText,
     confirmDelete,
+    promptComponentName,
     htmlToJson,
     parseOptionalParams,
     startDrag,

@@ -1,0 +1,28 @@
+use lib/json_to_quillo
+
+db.open("data/designer.db") | unwrap
+
+// The JSON→Quillo serializers (node_quillo_at, node_quillo, page_quillo_body,
+// page_quillo) live in lib/json_to_quillo.qwe and arrive via `use`.
+
+server fn load_projects() -> list with db =
+    db.query("select id, name, updated_at from projects order by updated_at desc")
+
+server fn read_project(id: int) -> map ! str with db {
+    let project = db.one("select id, name, body, updated_at from projects where id = ?", id)
+    if project == null { return err("Project not found.") }
+    project
+}
+
+route GET / {
+	let id = 5								// set for phone-ui
+	let loaded = read_project(id)?
+
+	let jdata = json.parse(loaded.body)
+
+	let page = jdata.page ?? jdata
+
+	let source = page_quillo_body(page)
+
+	${source}
+}

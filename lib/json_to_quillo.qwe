@@ -1,0 +1,193 @@
+// json_to_quillo — reusable JSON → Quillo serialization
+//
+// Serializes the Tailwind Studio page model — a JSON-compatible tree of maps
+// ({ id, tag, classes, text, href/src/…, params, children }) — into Quillo
+// markup. Any program can bring these names in with:
+//
+//     use lib/json_to_quillo
+//
+// (paths are relative to the file that does the `use`; copy this file into
+// another project's lib/ folder, or point the use path here.)
+//
+// Public names:
+//
+//   allowed_tags()                 the tag allowlist (anything else → div)
+//   component_name_valid(name)      true when name is a usable component
+//                                  invocation name (lowercase identifier,
+//                                  no HTML-tag clash)
+//   node_tag(n)                    the tag a node serializes as — a
+//                                  component node with a name serializes as
+//                                  that name (a Quillo component invocation)
+//   html_escape(value)             escapes & < > " ' for attribute values/text
+//   optional_param_allowed(name, tag="")
+//                                  attribute-name rules (reserves editor
+//                                  fields, rejects on* event handlers —
+//                                  except onClick on a button)
+//   optional_params(n) -> map      a node's params, filtered to allowed names
+//   optional_attrs(n) -> str       those params as ` name="value"` pairs
+//   node_quillo_at(n, indent)      one node as indented Quillo markup
+//   node_quillo(n)                 the same at zero indent
+//   page_quillo_body(nodes)        the page's statements alone — no program
+//                                  wrapper, head or body; not runnable
+//   page_quillo(nodes)             a complete runnable program around them
+//
+// The conversion is total and lossless within the allowlist: unknown tags
+// become div, unknown enum values fall back to defaults, a component node
+// with a blank or invalid name keeps the generic component tag, and text is
+// HTML-escaped plus brace-escaped ("{" and "}" become &#123; and &#125;,
+// since a bare brace starts an expression in Quillo markup).
+
+// The tag allowlist shared by the serializers. The studio's HTML serializer
+// and tree operations consume the same list through `use`; designer.js
+// (browser DOM import) keeps its own copy.
+fn allowed_tags() -> list = [
+    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "component",
+    "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
+    "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"
+]
+
+// A usable Quillo component invocation name: a lowercase identifier, as
+// Quillo component names such as pi_help_modal are written, that does not
+// clash with an allowlisted HTML tag.
+fn component_name_valid(name: str) -> bool =
+    re.test(name, "^[a-z_][a-z0-9_]*$") && !contains(allowed_tags(), name)
+
+// The tag a node serializes as. A component node carrying a valid name
+// serializes as that name: the component invocation the user wants in the
+// source. Blank, invalid or clashing names keep the generic component tag;
+// every other tag resolves through the allowlist, unknown ones becoming div.
+fn node_tag(n: map) -> str {
+    if n.tag == "component" {
+        let name = n.component ?? ""
+        if component_name_valid(name) { return name }
+        return "component"
+    }
+    let allowed = allowed_tags()
+    if contains(allowed, n.tag) { n.tag } else { "div" }
+}
+
+fn html_escape(value) =
+    str(value)
+    | replace("&", "&amp;")
+    | replace("<", "&lt;")
+    | replace(">", "&gt;")
+    | replace("\"", "&quot;")
+    | replace("'", "&#39;")
+
+// Optional parameters are additional HTML attributes. Attributes controlled by
+// dedicated inspector fields or used by the editor itself stay reserved, and
+// inline event handlers are never accepted — except onClick on a button, the
+// one on* attribute allowed (HTML attribute names are case-insensitive, so
+// onclick and onClick name the same attribute).
+fn optional_param_allowed(name: str, tag: str="") -> bool {
+    let reserved = ["class", "id", "href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for", "component", "data-element", "data-node-id", "data-theme-toggle", "draggable", "key"]
+    if tag == "button" && contains(["onclick", "onClick"], name) { return true }
+    if !re.test(name, "^[a-z_:][a-z0-9:_.-]*$") { return false }
+    if starts_with(name, "on") { return false }
+    !contains(reserved, name)
+}
+
+fn optional_params(n: map) -> map {
+    let result = {}
+    for [name, value] in n.params ?? {} {
+        if optional_param_allowed(name, n.tag ?? "") {
+            result = set(result, name, str(value))
+        }
+    }
+    result
+}
+
+fn optional_attrs(n: map) -> str {
+    let result = ""
+    for [name, value] in optional_params(n) {
+        result += ` ${name}="${html_escape(value)}"`
+    }
+    result
+}
+
+// Serializes a node as Quillo markup (rather than HTML): same allowlist and
+// escaping as node_html, plus brace escaping because "{" starts an
+// expression in Quillo markup text.
+fn node_quillo_at(n: map, indent: str) -> str {
+    let tag = node_tag(n)
+    let cls = html_escape(n.classes ?? "")
+    // A named component invocation with no classes stays bare, so editor
+    // scaffolding such as class="" does not leak into the source.
+    let class_attr = if n.tag == "component" && tag != "component" && cls == "" { "" } else { ` class="${cls}"` }
+    let text = html_escape(n.text ?? "") | replace("{", "&#123;") | replace("}", "&#125;")
+    let href = if tag == "a" { ` href="${html_escape(n.href ?? "#")}"` } else { "" }
+    let src = if tag == "img" { ` src="${html_escape(n.src ?? "https://placehold.co/900x360")}" alt="${html_escape(n.alt ?? "Image")}"` } else { "" }
+    let action = if tag == "form" && (n.action ?? "") != "" { ` action="${html_escape(n.action)}"` } else { "" }
+    let method = if tag == "form" && contains(["get", "post"], n.method ?? "") { ` method="${html_escape(n.method)}"` } else { "" }
+    let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
+    let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
+    let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
+    let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
+    let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let optional = optional_attrs(n)
+    let child_indent = indent + "    "
+    let children = (n.children ?? []) | map((child) => node_quillo_at(child, child_indent)) | join("\n")
+    let text_block = if text == "" { "" } else { `${child_indent}${text}\n` }
+    if tag == "img" {
+        `${indent}<img${class_attr}${src}${optional} />`
+    } else if tag == "input" {
+        let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
+        let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
+        let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
+        let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
+        `${indent}<input${class_attr} id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
+    } else if children == "" {
+        `${indent}<${tag}${class_attr}${attrs}${optional}>${text}</${tag}>`
+    } else {
+        `${indent}<${tag}${class_attr}${attrs}${optional}>
+${text_block}${children}
+${indent}</${tag}>`
+    }
+}
+
+fn node_quillo(n: map) -> str = node_quillo_at(n, "")
+
+// The page as Quillo markup statements alone — no program wrapper, head or
+// body, and not runnable.
+fn page_quillo_body(nodes: list, indent: int=0) -> str  {
+    let source = (nodes ?? []) | map(node_quillo) | join("\n")
+    if indent > 0 {
+
+        source = nodes | map((node) => node_quillo_at(node, repeat(" ", indent))) | join("\n")
+    }
+    source
+}
+
+// A complete, runnable Quillo program that serves the design as a static page.
+fn page_quillo(nodes: list) -> str {
+    let body = nodes | map((node) => node_quillo_at(node, "        ")) | join("\n")
+    `// Exported from Tailwind Studio — Quillo
+// Run with: quillo run page.qwe
+
+route GET / = <html lang="en">
+    <head>
+        <meta charset="utf-8"/>
+        <meta name="viewport" content="width=device-width, initial-scale=1"/>
+        <title>My Tailwind Page</title>
+        <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+        <style type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>
+        <script>
+        (function () &#123;
+          var root = document.documentElement;
+          function applyTheme(t) &#123; root.classList.toggle('dark', t === 'dark'); try &#123; localStorage.theme = t; &#125; catch (e) &#123;&#125; &#125;
+          var saved = null;
+          try &#123; saved = localStorage.theme; &#125; catch (e) &#123;&#125;
+          if (saved === 'dark' || (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches)) &#123; root.classList.add('dark'); &#125;
+          document.addEventListener('click', function (e) &#123;
+            var b = e.target.closest('[data-theme-toggle]');
+            if (b) &#123; applyTheme(root.classList.contains('dark') ? 'light' : 'dark'); &#125;
+          &#125;);
+        &#125;)();
+        </script>
+    </head>
+    <body class="bg-slate-100 dark:bg-slate-950">
+${body}
+    </body>
+</html>`
+}
