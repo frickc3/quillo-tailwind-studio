@@ -65,8 +65,3 @@ test fn "canvas params drop event handlers but keep the rest"() {
     let node = { tag: "button", params: { onclick: "alert('hi')", onClick: "no", "data-testid": "cta" } }
     assert_eq(canvas_params(node), { "data-testid": "cta" })
 }
-
-test fn "the component name field is reserved from optional params"() {
-    let node = { tag: "component", params: { component: "pi_help_modal", "data-testid": "slot" } }
-    assert_eq(optional_params(node), { "data-testid": "slot" })
-}

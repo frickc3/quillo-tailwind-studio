@@ -5,12 +5,8 @@
 // The JSON→Quillo serializer (allowlist, escaping, optional-attribute
 // helpers, node_quillo_at / node_quillo / page_quillo_body / page_quillo)
 // lives in lib/json_to_quillo.qwe so other programs can use it too.
-// The named-component library (component_html) lives in
-// lib/studio_components.qwe: a registered component resolves to its
-// rendered HTML on the canvas and in the HTML export.
 
 use lib/json_to_quillo
-use lib/studio_components
 
 db.open("data/designer.db") | unwrap
 db.exec("create table if not exists projects (id integer primary key, name text not null unique, body text not null, updated_at text not null default current_timestamp)")
@@ -63,9 +59,6 @@ fn default_block_classes() = {
     heading: "mb-4 text-3xl font-bold text-slate-900 dark:text-white",
     section: "my-6 rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900",
     div: "my-6 rounded-xl border border-dashed border-slate-300 p-8 dark:border-slate-600 dark:text-slate-300",
-    // Components export as bare invocations (no scaffolding classes); the
-    // added block's "New component" text keeps it visible on the canvas.
-    component: "",
     navbar: "relative mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-4 text-white shadow-sm",
     text: "mb-4 text-base leading-7 text-slate-600 dark:text-slate-300",
     button: "rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white",
@@ -87,7 +80,6 @@ fn block_kinds() = [
     { kind: "heading", label: "Heading" },
     { kind: "section", label: "Section" },
     { kind: "div", label: "Div" },
-    { kind: "component", label: "Component" },
     { kind: "navbar", label: "Navbar" },
     { kind: "text", label: "Text" },
     { kind: "button", label: "Button" },
@@ -112,7 +104,6 @@ fn block_kinds() = [
 // geometry (dropTarget), which must run against the live DOM.
 fn container_tags() -> list = [
     "div", "section", "header", "footer", "main", "nav", "article", "aside",
-    "component",
     "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
 ]
 
@@ -438,16 +429,9 @@ fn canvas_params(n: map) -> map {
 }
 
 fn node_html(n: map) -> str {
-    let tag = node_tag(n)
+    let allowed = allowed_tags()
+    let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
     let cls = html_escape(n.classes ?? "")
-    // A named component invocation with no classes stays bare, so editor
-    // scaffolding such as class="" does not leak into the source.
-    let class_attr = if n.tag == "component" && tag != "component" && cls == "" { "" } else { ` class="${cls}"` }
-    // A named component registered in the studio's library resolves to
-    // that component's rendered HTML (lib/studio_components.qwe): the
-    // canvas shows the same HTML, while the Quillo export keeps the
-    // invocation for the app where the component is defined.
-    let resolved = if n.tag == "component" { component_html(tag) ?? "" } else { "" }
     let text = html_escape(n.text ?? "")
     let href = if tag == "a" { ` href="${html_escape(n.href ?? "#")}"` } else { "" }
     let src = if tag == "img" { ` src="${html_escape(n.src ?? "https://placehold.co/900x360")}" alt="${html_escape(n.alt ?? "Image")}"` } else { "" }
@@ -461,18 +445,15 @@ fn node_html(n: map) -> str {
     let optional = optional_attrs(n)
     let children = (n.children ?? []) | map(node_html) | join("")
     if tag == "img" {
-        `<img${class_attr}${src}${optional} />`
+        `<img class="${cls}"${src}${optional} />`
     } else if tag == "input" {
         let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
         let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
         let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
         let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
-        `<input${class_attr} id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
-    } else if resolved != "" {
-        // The registered component's rendered HTML, in place of the tag.
-        resolved
+        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
     } else {
-        `<${tag}${class_attr}${attrs}${optional}>${text}${children}</${tag}>`
+        `<${tag} class="${cls}"${attrs}${optional}>${text}${children}</${tag}>`
     }
 }
 
@@ -571,16 +552,7 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
     let display_classes = if menu_open { preview_classes | replace("hidden", "") } else { preview_classes }
     let extra_attrs = canvas_params(node)
     let child_nav_id = if node.tag == "nav" { node.id } else { nav_id }
-    // A named component registered in the studio's library resolves: the
-    // canvas renders its HTML live (raw()), and the exports resolve the
-    // same way — node_html writes it, the Quillo export keeps the
-    // invocation.
-    let resolved_html = if node.tag == "component" { component_html(node.component ?? "") } else { null }
-    // A bare component invocation has no text or classes of its own; a
-    // canvas-only min-height keeps it hoverable and selectable. It is
-    // appended here, never stored on the node, so exports stay bare.
-    let footprint = if node.tag == "component" { "min-h-6" } else { "" }
-    let classes = `${display_classes} ${footprint} ${selected ? "ring-2 ring-indigo-500 ring-offset-2" : "hover:outline hover:outline-1 hover:outline-indigo-300"} ${selected && !has_pos ? "relative" : ""} cursor-grab active:cursor-grabbing`
+    let classes = `${display_classes} ${selected ? "ring-2 ring-indigo-500 ring-offset-2" : "hover:outline hover:outline-1 hover:outline-indigo-300"} ${selected && !has_pos ? "relative" : ""} cursor-grab active:cursor-grabbing`
     <div
         class={classes}
         data-element={node.tag}
@@ -624,8 +596,6 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
         // this keeps the canvas faithful to the exports.
         {if node.tag == "input" {
             {if (node.placeholder ?? "") != "" { <span class="text-slate-400">{node.placeholder ?? ""}</span> }}
-        } else if resolved_html != null {
-            {raw(resolved_html)}
         } else {
             {if (node.text ?? "") != "" { <span>{node.text}</span> }}
         }}
@@ -657,9 +627,6 @@ component PageTreeNode(node: map, selected_id: str, choose, collapsed_ids: list)
     let selected = node.id == selected_id
     let has_children = len(node.children ?? []) > 0
     let label = if (node.text ?? "") != "" { node.text } else if (node.placeholder ?? "") != "" { node.placeholder } else { node.id }
-    // Component rows show the invocation name (pi_help_modal) when one is
-    // set, so several components in the tree stay distinguishable.
-    let chip = if node.tag == "component" && (node.component ?? "") != "" { node.component } else { node.tag }
     let classes = `${selected ? "bg-indigo-100 text-indigo-800" : "text-slate-600 hover:bg-slate-100"} flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`
     <div>
         // The whole row strip is both the drag handle and the drop target:
@@ -706,7 +673,7 @@ component PageTreeNode(node: map, selected_id: str, choose, collapsed_ids: list)
                 <span class="h-5 w-5 shrink-0"></span>
             }}
             <button class={classes} title={node.id} onclick={() => choose(node.id)}>
-                <span class={`shrink-0 font-mono text-[11px] ${selected ? "font-bold" : "font-semibold"}`}>{chip}</span>
+                <span class={`shrink-0 font-mono text-[11px] ${selected ? "font-bold" : "font-semibold"}`}>{node.tag}</span>
                 <span class="min-w-0 flex-1 truncate text-xs">{label}</span>
             </button>
         </div>
@@ -761,37 +728,8 @@ component Studio() {
         notice = "Class preset updated."
     }
 
-    // Adds a palette block and selects it; gives the inserted element's id,
-    // or "" when nothing was inserted so the drop handlers skip positioning.
-    // A component's name is user defined at insertion: both the palette
-    // click and palette drops prompt for it, cancelling (or an invalid
-    // name) inserts nothing, and the fresh invocation exports bare —
-    // <pi_help_modal></pi_help_modal> — at the point where it landed.
     let add_block = (kind) => {
         let id = uuid()
-        if kind == "component" {
-            let entered = trim(js("Designer.promptComponentName"))
-            if entered == "" {
-                notice = "Component cancelled — nothing was added."
-                return ""
-            }
-            if !component_name_valid(entered) {
-                notice = "Component names use lowercase letters, numbers and underscores, and can't match an HTML tag — nothing was added."
-                return ""
-            }
-            let block = { id, tag: "component", classes: preset_classes("component"), text: "", component: entered, children: [] }
-            page = page + [block]
-            selected_id = id
-            draft_text = block.text
-            draft_classes = block.classes
-            draft_tag = block.tag
-            notice = if component_html(entered) != null {
-                `Added component <${entered}> — its registered HTML renders on the canvas and in the HTML export.`
-            } else {
-                `Added component <${entered}> — the canvas shows a placeholder and the HTML export keeps the bare tag until a component_html branch is registered in lib/studio_components.qwe.`
-            }
-            return id
-        }
         let block =
             if kind == "heading" {
                 { id, tag: "h2", classes: preset_classes("heading"), text: "New heading", children: [] }
@@ -924,17 +862,14 @@ component Studio() {
         draft_classes = block.classes
         draft_tag = block.tag
         notice = `Added ${kind}.`
-        id
     }
 
     let choose = (id) => {
         if starts_with(id, "add|") {
             let bits = split(id, "|")
-            // "" means the palette insert was cancelled (a component with
-            // no name), and there is nothing to position.
-            let added = add_block(bits[1])
-            if added != "" && bits[2] != "root" {
-                let moved = move_node(page, added, bits[2], bits[3])
+            add_block(bits[1])
+            if bits[2] != "root" {
+                let moved = move_node(page, selected_id, bits[2], bits[3])
                 if moved != null {
                     page = moved
                     // An inside-add into a collapsed row must reveal the
@@ -1089,7 +1024,6 @@ component Studio() {
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "heading") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("heading")}>Heading</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "section") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("section")}>Section</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "div") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("div")}>Div</button>
-                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "component") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("component")}>Component</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "navbar") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("navbar")}>Navbar</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "text") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("text")}>Text</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "button") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("button")}>Button</button>
@@ -1276,7 +1210,6 @@ component Studio() {
                                     <option value="footer">footer</option>
                                     <option value="form">form</option>
                                     <option value="div">div</option>
-                                    <option value="component">component</option>
                                     <option value="h1">h1</option>
                                     <option value="h2">h2</option>
                                     <option value="h3">h3</option>
@@ -1385,23 +1318,6 @@ component Studio() {
                                             <option value="button">button</option>
                                             <option value="reset">reset</option>
                                         </select>
-                                    </div>
-                                }}
-                                {if draft_tag == "component" {
-                                    <div>
-                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Component name</label>
-                                        <input class="mb-1 w-full rounded-lg border border-slate-300 p-2 font-mono text-sm" value={selected.component ?? ""} placeholder="pi_help_modal" oninput={(e) => update_field("component", e.target.value)} onchange={(e) => {
-                                            let v = e.target.value
-                                            if v != "" && !component_name_valid(v) {
-                                                notice = "Component names use lowercase letters, numbers and underscores, and can't match an HTML tag — the generic component tag is exported meanwhile."
-                                            }
-                                        }}/>
-                                        <p class="mb-1 text-xs text-slate-500">Exports the element as a Quillo component invocation of this name, for example pi_help_modal. Blank keeps the generic component tag.</p>
-                                        {if component_html(selected.component ?? "") != null {
-                                            <p class="mb-4 text-xs text-emerald-600">Registered in lib/studio_components.qwe — the canvas and the HTML export render this component's HTML.</p>
-                                        } else {
-                                            <p class="mb-4 text-xs text-slate-500">No HTML registered for this name — the canvas shows a placeholder and the HTML export keeps the bare tag. Register it with a component_html branch in lib/studio_components.qwe.</p>
-                                        }}
                                     </div>
                                 }}
 
