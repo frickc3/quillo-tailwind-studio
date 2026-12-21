@@ -59,6 +59,7 @@ fn default_block_classes() = {
     heading: "mb-4 text-3xl font-bold text-slate-900 dark:text-white",
     section: "my-6 rounded-xl bg-white p-8 shadow-sm dark:bg-slate-900",
     div: "my-6 rounded-xl border border-dashed border-slate-300 p-8 dark:border-slate-600 dark:text-slate-300",
+    dialog: "my-6 w-full max-w-md rounded-xl bg-white p-8 shadow-xl dark:bg-slate-900",
     navbar: "relative mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-slate-900 px-6 py-4 text-white shadow-sm",
     text: "mb-4 text-base leading-7 text-slate-600 dark:text-slate-300",
     button: "rounded-lg bg-indigo-600 px-5 py-3 font-semibold text-white",
@@ -80,6 +81,7 @@ fn block_kinds() = [
     { kind: "heading", label: "Heading" },
     { kind: "section", label: "Section" },
     { kind: "div", label: "Div" },
+    { kind: "dialog", label: "Dialog" },
     { kind: "navbar", label: "Navbar" },
     { kind: "text", label: "Text" },
     { kind: "button", label: "Button" },
@@ -103,7 +105,7 @@ fn block_kinds() = [
 // designer.js mirrors this list as `containerTags` for its drop-target
 // geometry (dropTarget), which must run against the live DOM.
 fn container_tags() -> list = [
-    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "div", "section", "header", "footer", "main", "nav", "article", "aside", "dialog",
     "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
 ]
 
@@ -433,6 +435,11 @@ fn node_html(n: map) -> str {
     let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
     let cls = html_escape(n.classes ?? "")
     let text = html_escape(n.text ?? "")
+    // The exported id attribute: the element's HTML id field when set;
+    // anchors and inputs fall back to their editor node id (in-page targets
+    // and label matches keep working without a typed id).
+    let html_id = if (n.htmlId ?? "") != "" { n.htmlId } else if tag == "a" || tag == "input" { n.id ?? "" } else { "" }
+    let id_attr = if html_id != "" { ` id="${html_escape(html_id)}"` } else { "" }
     let href = if tag == "a" { ` href="${html_escape(n.href ?? "#")}"` } else { "" }
     let src = if tag == "img" { ` src="${html_escape(n.src ?? "https://placehold.co/900x360")}" alt="${html_escape(n.alt ?? "Image")}"` } else { "" }
     let action = if tag == "form" && (n.action ?? "") != "" { ` action="${html_escape(n.action)}"` } else { "" }
@@ -440,20 +447,19 @@ fn node_html(n: map) -> str {
     let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
     let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
     let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
-    let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
-    let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}`
     let optional = optional_attrs(n)
     let children = (n.children ?? []) | map(node_html) | join("")
     if tag == "img" {
-        `<img class="${cls}"${src}${optional} />`
+        `<img class="${cls}"${id_attr}${src}${optional} />`
     } else if tag == "input" {
         let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
         let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
         let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
         let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
-        `<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
+        `<input class="${cls}"${id_attr} type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
     } else {
-        `<${tag} class="${cls}"${attrs}${optional}>${text}${children}</${tag}>`
+        `<${tag} class="${cls}"${id_attr}${attrs}${optional}>${text}${children}</${tag}>`
     }
 }
 
@@ -797,6 +803,11 @@ component Studio() {
                 { id, tag: "label", htmlFor: "", classes: preset_classes("label"), text: "Label", children: [] }
             } else if kind == "div" {
                 { id, tag: "div", classes: preset_classes("div"), text: "New div", children: [] }
+            } else if kind == "dialog" {
+                // Created with open — a dialog without it is display:none in
+                // browsers, and the block should work like a div. Remove
+                // open in the optional-parameters box for a closed modal.
+                { id, tag: "dialog", classes: preset_classes("dialog"), text: "New dialog", params: { open: "" }, children: [] }
             } else if kind == "grid" {
                 {
                     id, tag: "div",
@@ -1024,6 +1035,7 @@ component Studio() {
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "heading") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("heading")}>Heading</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "section") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("section")}>Section</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "div") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("div")}>Div</button>
+                    <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "dialog") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("dialog")}>Dialog</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "navbar") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("navbar")}>Navbar</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "text") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("text")}>Text</button>
                     <button class="rounded-lg border px-2 py-3 text-sm hover:border-indigo-400 hover:bg-indigo-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-grab" draggable="true" ondragstart={(e) => { js("Designer.startPaletteDrag", e, "button") }} ondragend={(e) => { js("Designer.endDrag", e) }} onclick={() => add_block("button")}>Button</button>
@@ -1210,6 +1222,7 @@ component Studio() {
                                     <option value="footer">footer</option>
                                     <option value="form">form</option>
                                     <option value="div">div</option>
+                                    <option value="dialog">dialog</option>
                                     <option value="h1">h1</option>
                                     <option value="h2">h2</option>
                                     <option value="h3">h3</option>
@@ -1229,6 +1242,10 @@ component Studio() {
                                     <option value="ul">ul</option>
                                     <option value="li">li</option>
                                 </select>
+
+                                <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">HTML id</label>
+                                <input class="mb-1 w-full rounded-lg border border-slate-300 p-2 font-mono text-sm" value={selected.htmlId ?? ""} placeholder="my-element" oninput={(e) => update_field("htmlId", e.target.value)}/>
+                                <p class="mb-4 text-xs text-slate-500">Exported as the element's id attribute. Blank leaves anchors and inputs on their automatic ids.</p>
 
                                 {if draft_tag != "input" {
                                     <div>

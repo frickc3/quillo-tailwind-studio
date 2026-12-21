@@ -34,7 +34,7 @@
 // and tree operations consume the same list through `use`; designer.js
 // (browser DOM import) keeps its own copy.
 fn allowed_tags() -> list = [
-    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "div", "section", "header", "footer", "main", "nav", "article", "aside", "dialog",
     "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
     "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"
 ]
@@ -86,6 +86,11 @@ fn node_quillo_at(n: map, indent: str) -> str {
     let tag = if contains(allowed, n.tag) { n.tag } else { "div" }
     let cls = html_escape(n.classes ?? "")
     let text = html_escape(n.text ?? "") | replace("{", "&#123;") | replace("}", "&#125;")
+    // The exported id attribute: the element's HTML id field when set;
+    // anchors and inputs fall back to their editor node id (in-page targets
+    // and label matches keep working without a typed id).
+    let html_id = if (n.htmlId ?? "") != "" { n.htmlId } else if tag == "a" || tag == "input" { n.id ?? "" } else { "" }
+    let id_attr = if html_id != "" { ` id="${html_escape(html_id)}"` } else { "" }
     let href = if tag == "a" { ` href="${html_escape(n.href ?? "#")}"` } else { "" }
     let src = if tag == "img" { ` src="${html_escape(n.src ?? "https://placehold.co/900x360")}" alt="${html_escape(n.alt ?? "Image")}"` } else { "" }
     let action = if tag == "form" && (n.action ?? "") != "" { ` action="${html_escape(n.action)}"` } else { "" }
@@ -93,24 +98,23 @@ fn node_quillo_at(n: map, indent: str) -> str {
     let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
     let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
     let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
-    let anchor_id = if tag == "a" { ` id="${html_escape(n.id ?? "")}"` } else { "" }
-    let attrs = `${anchor_id}${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}`
     let optional = optional_attrs(n)
     let child_indent = indent + "    "
     let children = (n.children ?? []) | map((child) => node_quillo_at(child, child_indent)) | join("\n")
     let text_block = if text == "" { "" } else { `${child_indent}${text}\n` }
     if tag == "img" {
-        `${indent}<img class="${cls}"${src}${optional} />`
+        `${indent}<img class="${cls}"${id_attr}${src}${optional} />`
     } else if tag == "input" {
         let input_type = if contains(["text", "email", "password", "number", "tel", "url", "search", "checkbox"], n.type ?? "") { n.type } else { "text" }
         let input_name = if (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
         let input_placeholder = if (n.placeholder ?? "") != "" { ` placeholder="${html_escape(n.placeholder)}"` } else { "" }
         let input_value = if (n.value ?? "") != "" { ` value="${html_escape(n.value)}"` } else { "" }
-        `${indent}<input class="${cls}" id="${html_escape(n.id ?? "")}" type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
+        `${indent}<input class="${cls}"${id_attr} type="${html_escape(input_type)}"${input_name}${input_placeholder}${input_value}${optional} />`
     } else if children == "" {
-        `${indent}<${tag} class="${cls}"${attrs}${optional}>${text}</${tag}>`
+        `${indent}<${tag} class="${cls}"${id_attr}${attrs}${optional}>${text}</${tag}>`
     } else {
-        `${indent}<${tag} class="${cls}"${attrs}${optional}>
+        `${indent}<${tag} class="${cls}"${id_attr}${attrs}${optional}>
 ${text_block}${children}
 ${indent}</${tag}>`
     }

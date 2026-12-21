@@ -1,0 +1,43 @@
+// Tests for the Dialog palette block: a <dialog> element that works like a
+// div — other blocks nest inside it — created with the open attribute so
+// the exported dialog shows (a dialog without open is display:none).
+
+test fn "dialog is an allowed, container block kind"() {
+    assert(contains(allowed_tags(), "dialog"))
+    assert(contains(container_tags(), "dialog"))
+    let kinds = block_kinds() | map((k) => k.kind)
+    assert(contains(kinds, "dialog"))
+    assert(contains(default_block_classes(), "dialog"))
+}
+
+test fn "the open attribute is an allowed optional parameter"() {
+    assert(optional_param_allowed("open", "dialog"))
+}
+
+test fn "dialog elements serialize with children and the open attribute"() {
+    let node = {
+        id: "dlg",
+        tag: "dialog",
+        classes: "p-6",
+        text: "New dialog",
+        params: { open: "" },
+        children: [{ id: "msg", tag: "p", classes: "", text: "Hello", children: [] }]
+    }
+    assert_eq(
+        node_html(node),
+        "<dialog class=\"p-6\" open=\"\">New dialog<p class=\"\">Hello</p></dialog>"
+    )
+    assert_eq(
+        node_quillo(node),
+        "<dialog class=\"p-6\" open=\"\">\n    New dialog\n    <p class=\"\">Hello</p>\n</dialog>"
+    )
+}
+
+test fn "moves nest inside a dialog like any other container"() {
+    let tree = [
+        { id: "dlg", tag: "dialog", children: [] },
+        { id: "note", tag: "p", children: [] }
+    ]
+    let moved = move_node(tree, "note", "inside", "dlg")
+    assert_eq(find_node(moved, "dlg").children | map((n) => n.id), ["note"])
+}

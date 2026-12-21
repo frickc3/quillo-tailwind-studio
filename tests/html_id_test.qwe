@@ -1,0 +1,53 @@
+// Tests for the HTML id field: an element's htmlId exports as its id
+// attribute for every tag; anchors and inputs fall back to their editor
+// node id when blank (in-page targets and label matches keep working).
+
+test fn "the htmlId field exports as the id attribute for any element"() {
+    let node = { id: "n1", tag: "div", classes: "", text: "Hi", htmlId: "hero", children: [] }
+    let expected = "<div class=\"\" id=\"hero\">Hi</div>"
+    assert_eq(node_html(node), expected)
+    assert_eq(node_quillo(node), expected)
+}
+
+test fn "anchors and inputs fall back to their editor id when htmlId is blank"() {
+    let anchor = { id: "abc123", tag: "a", classes: "", text: "Anchor", href: "#top", children: [] }
+    assert_eq(node_html(anchor), "<a class=\"\" id=\"abc123\" href=\"#top\">Anchor</a>")
+    let input = { id: "f1", tag: "input", classes: "w-full", text: "", type: "text", children: [] }
+    assert_eq(node_html(input), "<input class=\"w-full\" id=\"f1\" type=\"text\" />")
+}
+
+test fn "a set htmlId wins over the automatic anchor and input ids"() {
+    let anchor = { id: "abc123", tag: "a", classes: "", text: "Anchor", href: "#top", htmlId: "contact", children: [] }
+    assert_eq(node_html(anchor), "<a class=\"\" id=\"contact\" href=\"#top\">Anchor</a>")
+    let input = { id: "f1", tag: "input", classes: "w-full", text: "", type: "text", htmlId: "email-field", children: [] }
+    assert_eq(node_html(input), "<input class=\"w-full\" id=\"email-field\" type=\"text\" />")
+}
+
+test fn "images carry the id attribute too"() {
+    let node = {
+        id: "i1",
+        tag: "img",
+        classes: "",
+        text: "",
+        htmlId: "pic",
+        src: "https://example.com/x.png",
+        alt: "X",
+        children: []
+    }
+    assert_eq(node_html(node), "<img class=\"\" id=\"pic\" src=\"https://example.com/x.png\" alt=\"X\" />")
+}
+
+test fn "the id attribute value is escaped"() {
+    let node = { id: "n1", tag: "p", classes: "", text: "", htmlId: "it's", children: [] }
+    assert_eq(node_html(node), "<p class=\"\" id=\"it&#39;s\"></p>")
+}
+
+test fn "the id stays reserved out of optional parameters"() {
+    assert(!optional_param_allowed("id", "div"))
+}
+
+test fn "duplicating an element copies its htmlId as-is"() {
+    let tree = [{ id: "a", tag: "div", htmlId: "hero", children: [] }]
+    let dup = duplicate_node(tree, "a", "clone")
+    assert_eq(find_node(dup, "clone").htmlId, "hero")
+}

@@ -2,7 +2,7 @@
   "use strict";
 
   const allowed = new Set([
-    "div", "section", "header", "footer", "main", "nav", "article", "aside",
+    "div", "section", "header", "footer", "main", "nav", "article", "aside", "dialog",
     "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
     "form", "input", "label",
     "table", "thead", "tbody", "tr", "th", "td"
@@ -89,8 +89,12 @@
     const tag = allowed.has(element.tagName.toLowerCase())
       ? element.tagName.toLowerCase()
       : "div";
+    // The HTML id imports as its own field; the node's editor id stays a
+    // fresh uuid either way, so duplicate ids in the source no longer
+    // collide in the editor tree.
+    const htmlId = element.getAttribute("id") || "";
     const attrs = {};
-    for (const name of ["id", "href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for"]) {
+    for (const name of ["href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for"]) {
       const value = element.getAttribute(name);
       if (value) attrs[name === "for" ? "htmlFor" : name] = value;
     }
@@ -101,6 +105,7 @@
       .join(" ");
     return {
       id: newId(),
+      ...(htmlId ? { htmlId } : {}),
       tag,
       classes: element.getAttribute("class") || "",
       text: directText,
@@ -116,7 +121,7 @@
   }
 
   const containerTags = new Set([
-    "div", "section", "header", "footer", "main", "nav", "article", "aside", "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
+    "div", "section", "header", "footer", "main", "nav", "article", "aside", "dialog", "ul", "ol", "li", "form", "table", "thead", "tbody", "tr"
   ]);
 
   let storedDragId = null;
