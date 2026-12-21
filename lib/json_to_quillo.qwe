@@ -36,7 +36,7 @@
 fn allowed_tags() -> list = [
     "div", "section", "header", "footer", "main", "nav", "article", "aside", "dialog",
     "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
-    "form", "input", "label", "table", "thead", "tbody", "tr", "th", "td"
+    "form", "input", "select", "label", "table", "thead", "tbody", "tr", "th", "td"
 ]
 
 fn html_escape(value) =
@@ -53,7 +53,7 @@ fn html_escape(value) =
 // one on* attribute allowed (HTML attribute names are case-insensitive, so
 // onclick and onClick name the same attribute).
 fn optional_param_allowed(name: str, tag: str="") -> bool {
-    let reserved = ["class", "id", "href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for", "data-element", "data-node-id", "data-theme-toggle", "draggable", "key"]
+    let reserved = ["class", "id", "href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for", "options", "data-element", "data-node-id", "data-theme-toggle", "draggable", "key"]
     if tag == "button" && contains(["onclick", "onClick"], name) { return true }
     if !re.test(name, "^[a-z_:][a-z0-9:_.-]*$") { return false }
     if starts_with(name, "on") { return false }
@@ -101,7 +101,19 @@ fn node_quillo_at(n: map, indent: str) -> str {
     let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}`
     let optional = optional_attrs(n)
     let child_indent = indent + "    "
-    let children = (n.children ?? []) | map((child) => node_quillo_at(child, child_indent)) | join("\n")
+    let child_lines = (n.children ?? []) | map((child) => node_quillo_at(child, child_indent)) | join("\n")
+    // A select's options field exports as its <option> lines; blank lines
+    // are skipped and the labels escaped.
+    let option_lines = if tag == "select" {
+        (n.options ?? []) | filter((o) => trim(o) != "") | map((o) => `${child_indent}<option>${html_escape(trim(o))}</option>`) | join("\n")
+    } else { "" }
+    let children = if child_lines != "" && option_lines != "" {
+        child_lines + "\n" + option_lines
+    } else if option_lines != "" {
+        option_lines
+    } else {
+        child_lines
+    }
     let text_block = if text == "" { "" } else { `${child_indent}${text}\n` }
     if tag == "img" {
         `${indent}<img class="${cls}"${id_attr}${src}${optional} />`

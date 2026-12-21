@@ -4,7 +4,7 @@
   const allowed = new Set([
     "div", "section", "header", "footer", "main", "nav", "article", "aside", "dialog",
     "h1", "h2", "h3", "p", "span", "a", "button", "img", "ul", "ol", "li",
-    "form", "input", "label",
+    "form", "input", "select", "label",
     "table", "thead", "tbody", "tr", "th", "td"
   ]);
 
@@ -13,8 +13,8 @@
 
   const reservedOptionalParams = new Set([
     "class", "id", "href", "src", "alt", "action", "method", "type",
-    "name", "placeholder", "value", "for", "data-element", "data-node-id",
-    "data-theme-toggle", "draggable", "key"
+    "name", "placeholder", "value", "for", "options", "data-element",
+    "data-node-id", "data-theme-toggle", "draggable", "key"
   ]);
 
   // `tag` is the element being edited/imported: buttons may carry an inline
@@ -85,6 +85,12 @@
     return globalThis.confirm(`Delete "${name}"? This cannot be undone.`);
   }
 
+  // The Blank page button clears the current design; there is no undo, so
+  // it asks first.
+  function confirmBlankPage() {
+    return globalThis.confirm("Start a blank page? The current design is discarded — this cannot be undone.");
+  }
+
   function fromElement(element) {
     const tag = allowed.has(element.tagName.toLowerCase())
       ? element.tagName.toLowerCase()
@@ -93,6 +99,19 @@
     // fresh uuid either way, so duplicate ids in the source no longer
     // collide in the editor tree.
     const htmlId = element.getAttribute("id") || "";
+    // A select's <option> children import into its options list (the
+    // editor's field for them) rather than becoming child nodes; any other
+    // children pass through as usual.
+    let options;
+    let childElements = [...element.children];
+    if (tag === "select") {
+      const isOption = el => el.tagName.toLowerCase() === "option";
+      options = childElements
+        .filter(isOption)
+        .map(el => el.textContent.trim())
+        .filter(Boolean);
+      childElements = childElements.filter(el => !isOption(el));
+    }
     const attrs = {};
     for (const name of ["href", "src", "alt", "action", "method", "type", "name", "placeholder", "value", "for"]) {
       const value = element.getAttribute(name);
@@ -106,12 +125,13 @@
     return {
       id: newId(),
       ...(htmlId ? { htmlId } : {}),
+      ...(options ? { options } : {}),
       tag,
       classes: element.getAttribute("class") || "",
       text: directText,
       params: importedOptionalParams(element, tag),
       ...attrs,
-      children: [...element.children].map(fromElement)
+      children: childElements.map(fromElement)
     };
   }
 
@@ -503,6 +523,7 @@
     downloadText,
     readFileText,
     confirmDelete,
+    confirmBlankPage,
     htmlToJson,
     parseOptionalParams,
     startDrag,

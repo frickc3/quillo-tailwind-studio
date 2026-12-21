@@ -1,0 +1,61 @@
+// Tests for the Select palette block: a <select> whose option list is a
+// node field the user defines in the inspector (one per line), exported as
+// its <option> elements in both HTML and Quillo.
+
+test fn "select is an allowed block kind with a default preset"() {
+    assert(contains(allowed_tags(), "select"))
+    let kinds = block_kinds() | map((k) => k.kind)
+    assert(contains(kinds, "select"))
+    assert(contains(default_block_classes(), "select"))
+}
+
+test fn "the options field exports as option elements"() {
+    let node = {
+        id: "s1",
+        tag: "select",
+        classes: "mb-4",
+        text: "",
+        options: ["Alpha", "Beta", "Gamma"],
+        children: []
+    }
+    assert_eq(
+        node_html(node),
+        "<select class=\"mb-4\"><option>Alpha</option><option>Beta</option><option>Gamma</option></select>"
+    )
+    assert_eq(
+        node_quillo(node),
+        "<select class=\"mb-4\">\n    <option>Alpha</option>\n    <option>Beta</option>\n    <option>Gamma</option>\n</select>"
+    )
+}
+
+test fn "blank option lines are skipped and labels are escaped"() {
+    let node = { id: "s1", tag: "select", classes: "", text: "", options: [" One ", "", "A & B"], children: [] }
+    assert_eq(
+        node_html(node),
+        "<select class=\"\"><option>One</option><option>A &amp; B</option></select>"
+    )
+}
+
+test fn "a select without options exports as an empty control"() {
+    let node = { id: "s1", tag: "select", classes: "", text: "", options: [], children: [] }
+    let expected = "<select class=\"\"></select>"
+    assert_eq(node_html(node), expected)
+    assert_eq(node_quillo(node), expected)
+}
+
+test fn "options_text and parse_options round trip the inspector list"() {
+    assert_eq(parse_options(" Alpha \n\nBeta\n"), ["Alpha", "Beta"])
+    assert_eq(options_text({ options: ["Alpha", "Beta"] }), "Alpha\nBeta")
+}
+
+test fn "options stays reserved out of optional parameters"() {
+    assert(!optional_param_allowed("options", "select"))
+}
+
+test fn "the html id field works on a select too"() {
+    let node = { id: "s1", tag: "select", classes: "", text: "", htmlId: "country", options: ["Alpha"], children: [] }
+    assert_eq(
+        node_html(node),
+        "<select class=\"\" id=\"country\"><option>Alpha</option></select>"
+    )
+}
