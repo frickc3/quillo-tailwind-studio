@@ -433,13 +433,19 @@ fn canvas_params(n: map) -> map {
 }
 
 // The select's option list from the inspector textarea: one option per
-// line, trimmed, blank lines dropped.
-fn parse_options(source: str) -> list =
-    split(source ?? "", "\n") | map((o) => trim(o)) | filter((o) => o != "")
+// line, trimmed, blank lines dropped — unless the text carries Jinja2
+// code ({{ }}, {% %} or {# #}), which is kept verbatim: a plain string in
+// the options field exports as the select's template content, a list
+// exports as its <option> elements.
+fn parse_options(source: str) -> list | str {
+    let raw = source ?? ""
+    if re.test(raw, "\\{\\{|\\{%|\\{#") { return raw }
+    split(raw, "\n") | map((o) => trim(o)) | filter((o) => o != "")
+}
 
 // The options as the inspector textarea shows them.
 fn options_text(n: map) -> str =
-    join(n.options ?? [], "\n")
+    if type_of(n.options) == "str" { n.options } else { join(n.options ?? [], "\n") }
 
 fn node_html(n: map) -> str {
     let allowed = allowed_tags()
@@ -458,13 +464,20 @@ fn node_html(n: map) -> str {
     let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
     let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
     let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
-    let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let select_name = if tag == "select" && (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
+    let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}${select_name}`
     let optional = optional_attrs(n)
     let children = (n.children ?? []) | map(node_html) | join("")
     // A select's options field exports as its <option> elements; blank
-    // lines are skipped and the labels escaped.
+    // lines are skipped and the labels escaped. A string in the field is
+    // Jinja2 code and passes through verbatim — live in the HTML and the
+    // Jinja2 template exports.
     let option_tags = if tag == "select" {
-        (n.options ?? []) | filter((o) => trim(o) != "") | map((o) => `<option>${html_escape(trim(o))}</option>`) | join("")
+        if type_of(n.options) == "str" {
+            n.options
+        } else {
+            (n.options ?? []) | filter((o) => trim(o) != "") | map((o) => `<option>${html_escape(trim(o))}</option>`) | join("")
+        }
     } else { "" }
     if tag == "img" {
         `<img class="${cls}"${id_attr}${src}${optional} />`
@@ -507,6 +520,18 @@ fn page_html(nodes: list) -> str {
 ${body}
 </body>
 </html>`
+}
+
+// A Jinja2 partial of the page: only the body, wrapped in a content
+// block — nothing else is written. A Python app includes or embeds it in
+// its own layout, which owns the html, head and scripts. Element text is
+// HTML-escaped but braces pass through, so a heading typed as
+// "Hello {{ user_name }}" exports as a live template expression.
+fn page_jinja2(nodes: list) -> str {
+    let body = nodes | map(node_html) | join("\n")
+    `{% block content %}
+${body}
+{% endblock %}`
 }
 
 // The JSON→Quillo serializers (node_quillo_at, node_quillo, page_quillo_body,
@@ -621,9 +646,14 @@ component CanvasNode(node: map, selected_id: str, choose, open_nav_id: str, nav_
         } else if node.tag == "select" {
             // Inert preview of the dropdown; pointer-events-none keeps the
             // wrapper div's click and drag handling. Exports emit the real
-            // options.
+            // options — Jinja2 code in the field previews as the option
+            // text.
             <select class="pointer-events-none w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white" tabindex="-1">
-                {for o in node.options ?? [] => <option>{o}</option>}
+                {if type_of(node.options) == "str" {
+                    <option>{node.options}</option>
+                } else {
+                    {for o in node.options ?? [] => <option>{o}</option>}
+                }}
             </select>
         } else {
             {if (node.text ?? "") != "" { <span>{node.text}</span> }}
@@ -823,7 +853,7 @@ component Studio() {
             } else if kind == "input" {
                 { id, tag: "input", type: "text", name: "", placeholder: "Your text", classes: preset_classes("input"), text: "", children: [] }
             } else if kind == "select" {
-                { id, tag: "select", classes: preset_classes("select"), text: "", options: ["Option 1", "Option 2", "Option 3"], children: [] }
+                { id, tag: "select", classes: preset_classes("select"), text: "", name: "", options: ["Option 1", "Option 2", "Option 3"], children: [] }
             } else if kind == "label" {
                 { id, tag: "label", htmlFor: "", classes: preset_classes("label"), text: "Label", children: [] }
             } else if kind == "div" {
@@ -1038,6 +1068,11 @@ component Studio() {
         notice = "Quillo exported."
     }
 
+    let export_jinja2 = () => {
+        js("Designer.downloadText", "page.jinja", page_jinja2(page), "text/plain")
+        notice = "Jinja2 template exported."
+    }
+
     <div class="min-h-screen flex flex-col bg-slate-100 text-slate-900">
         <header class="flex flex-wrap items-center gap-3 border-b bg-white px-4 py-3 shadow-sm">
             <div class="mr-auto">
@@ -1051,6 +1086,7 @@ component Studio() {
             <button class="rounded-lg bg-slate-900 px-3 py-2 text-sm font-semibold text-white" onclick={export_html}>Export HTML</button>
             <button class="rounded-lg bg-indigo-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_json}>Export JSON</button>
             <button class="rounded-lg bg-violet-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_quillo}>Export Quillo</button>
+            <button class="rounded-lg bg-teal-600 px-3 py-2 text-sm font-semibold text-white" onclick={export_jinja2}>Export Jinja2</button>
         </header>
 
         <div class="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_290px]">
@@ -1297,12 +1333,12 @@ component Studio() {
                                 <textarea class="mb-4 w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" rows="6" bind:value={draft_classes} oninput={() => update_field("classes", draft_classes)}></textarea>
 
                                 <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Optional parameters</label>
-                                <textarea class="mb-1 w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" rows="3" value={optional_params_text(selected)} placeholder="required data-testid=name" onchange={(e) => {
+                                <textarea class="mb-1 w-full rounded-lg border border-slate-300 p-2 font-mono text-xs" rows="3" value={optional_params_text(selected)} placeholder="required autocomplete=email data-testid=name" onchange={(e) => {
                                     let parsed = js("Designer.parseOptionalParams", e.target.value, selected.tag ?? "")
                                     if parsed.error != "" { notice = parsed.error }
                                     else { update_field("params", parsed.attributes) }
                                 }}></textarea>
-                                <p class="mb-4 text-xs text-slate-500">Additional HTML attributes. Dedicated fields and event handlers are not allowed; button elements also accept onClick.</p>
+                                <p class="mb-4 text-xs text-slate-500">Additional HTML attributes — autocomplete on inputs, for example. Dedicated fields and event handlers are not allowed; button elements also accept onClick.</p>
 
                                 <div>
                                     <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Width (px)</label>
@@ -1361,9 +1397,11 @@ component Studio() {
                                 }}
                                 {if draft_tag == "select" {
                                     <div>
+                                        <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Field name</label>
+                                        <input class="mb-3 w-full rounded-lg border border-slate-300 p-2 text-sm" value={selected.name ?? ""} oninput={(e) => update_field("name", e.target.value)}/>
                                         <label class="mb-1 block text-xs font-semibold uppercase tracking-wide text-slate-500">Options</label>
                                         <textarea class="mb-1 w-full rounded-lg border border-slate-300 p-2 text-sm" rows="4" value={options_text(selected)} placeholder="One option per line" onchange={(e) => update_field("options", parse_options(e.target.value))}></textarea>
-                                        <p class="mb-4 text-xs text-slate-500">One option per line — exported as the select's option elements, shown on the canvas and preserved by HTML import.</p>
+                                        <p class="mb-4 text-xs text-slate-500">One option per line, exported as the select's option elements — or Jinja2 code (&#123;% for %&#125; … &#123;% endfor %&#125;), exported verbatim into the HTML and Jinja2 templates.</p>
                                     </div>
                                 }}
                                 {if draft_tag == "label" {
@@ -1511,4 +1549,4 @@ route GET / = <html lang="en">
     </body>
 </html>
 
-route GET /static/*path = files("public", path)
+route GET /static/path:path = files("public", path)

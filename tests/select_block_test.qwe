@@ -48,8 +48,42 @@ test fn "options_text and parse_options round trip the inspector list"() {
     assert_eq(options_text({ options: ["Alpha", "Beta"] }), "Alpha\nBeta")
 }
 
+test fn "parse_options keeps jinja code verbatim as a string"() {
+    let code = `{% for p in prefixes %}<option value="{{ p }}">{{ p }}</option>{% endfor %}`
+    assert_eq(parse_options(code), code)
+    assert_eq(options_text({ options: code }), code)
+}
+
+test fn "jinja code in the options field exports verbatim into HTML"() {
+    let code = `{% for prefix in prefixes %} <option value="{{ prefix }}" {% if prefix == default %}selected{% endif %}>{{ prefix }}</option>{% endfor %}`
+    let node = { id: "s", tag: "select", classes: "mb-4", text: "", options: code, children: [] }
+    assert_eq(node_html(node), `<select class="mb-4">${code}</select>`)
+}
+
+test fn "the quillo export keeps template options as inert escaped text"() {
+    let code = `{% for p in prefixes %}<option value="{{ p }}">{{ p }}</option>{% endfor %}`
+    let node = { id: "s", tag: "select", classes: "", text: "", options: code, children: [] }
+    let out = node_quillo(node)
+    assert(!contains(out, "{% for"))
+    assert(!contains(out, "{{"))
+    assert(contains(out, "&#123;% for"))
+    assert(contains(out, "&lt;option"))
+}
+
 test fn "options stays reserved out of optional parameters"() {
     assert(!optional_param_allowed("options", "select"))
+}
+
+test fn "the name field exports as the select's name attribute"() {
+    let node = { id: "s1", tag: "select", classes: "mb-4", text: "", name: "country", options: ["Alpha"], children: [] }
+    assert_eq(
+        node_html(node),
+        "<select class=\"mb-4\" name=\"country\"><option>Alpha</option></select>"
+    )
+    assert_eq(
+        node_quillo(node),
+        "<select class=\"mb-4\" name=\"country\">\n    <option>Alpha</option>\n</select>"
+    )
 }
 
 test fn "the html id field works on a select too"() {

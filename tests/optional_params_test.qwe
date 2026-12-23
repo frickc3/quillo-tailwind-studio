@@ -65,3 +65,19 @@ test fn "canvas params drop event handlers but keep the rest"() {
     let node = { tag: "button", params: { onclick: "alert('hi')", onClick: "no", "data-testid": "cta" } }
     assert_eq(canvas_params(node), { "data-testid": "cta" })
 }
+
+test fn "inputs accept autocomplete as an optional parameter"() {
+    assert(optional_param_allowed("autocomplete", "input"))
+    let node = {
+        id: "email",
+        tag: "input",
+        classes: "w-full",
+        text: "",
+        type: "email",
+        params: { autocomplete: "email" },
+        children: []
+    }
+    let expected = "<input class=\"w-full\" id=\"email\" type=\"email\" autocomplete=\"email\" />"
+    assert_eq(node_html(node), expected)
+    assert_eq(node_quillo(node), expected)
+}

@@ -1,0 +1,46 @@
+// Tests for the Jinja2 template export: only the content block — the
+// page's body between {% block content %} and {% endblock %}, nothing
+// else — with element text passing through so template expressions typed
+// into the design survive.
+
+test fn "the jinja2 export is the content block alone"() {
+    let output = page_jinja2([
+        { id: "t", tag: "h1", classes: "", text: "Hello", children: [] }
+    ])
+    assert_eq(
+        output,
+        "{% block content %}\n<h1 class=\"\">Hello</h1>\n{% endblock %}"
+    )
+}
+
+test fn "no page wrapper is written"() {
+    let output = page_jinja2([
+        { id: "t", tag: "p", classes: "", text: "Body", children: [] }
+    ])
+    assert(!contains(output, "<!doctype html>"))
+    assert(!contains(output, "<html"))
+    assert(!contains(output, "<head>"))
+    assert(!contains(output, "<body"))
+    assert(!contains(output, "<script"))
+    assert(!contains(output, "{% block title %}"))
+    assert(!contains(output, "{% block head %}"))
+}
+
+test fn "element text passes through so template expressions survive"() {
+    let output = page_jinja2([
+        { id: "t", tag: "p", classes: "", text: "Hello {{ user_name }}, a & b", children: [] }
+    ])
+    assert(contains(output, "<p class=\"\">Hello {{ user_name }}, a &amp; b</p>"))
+}
+
+test fn "select template options come out live in the jinja export"() {
+    let code = `{% for prefix in prefixes %} <option value="{{ prefix }}" {% if prefix == default %}selected{% endif %}>{{ prefix }}</option>{% endfor %}`
+    let output = page_jinja2([
+        { id: "s", tag: "select", classes: "", text: "", name: "prefix", options: code, children: [] }
+    ])
+    assert(contains(output, `<select class="" name="prefix">${code}</select>`))
+}
+
+test fn "an empty page exports the block markers alone"() {
+    assert_eq(page_jinja2([]), "{% block content %}\n\n{% endblock %}")
+}

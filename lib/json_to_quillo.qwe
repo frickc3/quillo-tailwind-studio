@@ -98,14 +98,22 @@ fn node_quillo_at(n: map, indent: str) -> str {
     let label_for = if tag == "label" && (n.htmlFor ?? "") != "" { ` for="${html_escape(n.htmlFor)}"` } else { "" }
     let button_type = if tag == "button" && contains(["submit", "button", "reset"], n.type ?? "") { ` type="${html_escape(n.type)}"` } else { "" }
     let theme_attr = if tag == "button" && contains(split(n.classes ?? "", " "), "theme-toggle") { " data-theme-toggle" } else { "" }
-    let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}`
+    let select_name = if tag == "select" && (n.name ?? "") != "" { ` name="${html_escape(n.name)}"` } else { "" }
+    let attrs = `${href}${action}${method}${label_for}${button_type}${theme_attr}${select_name}`
     let optional = optional_attrs(n)
     let child_indent = indent + "    "
     let child_lines = (n.children ?? []) | map((child) => node_quillo_at(child, child_indent)) | join("\n")
     // A select's options field exports as its <option> lines; blank lines
-    // are skipped and the labels escaped.
+    // are skipped and the labels escaped. A string in the field is Jinja2
+    // code: it cannot run in a Quillo program, so it is kept as fully
+    // escaped text (browsers drop stray text inside a select, and the
+    // HTML and Jinja2 exports carry the code live instead).
     let option_lines = if tag == "select" {
-        (n.options ?? []) | filter((o) => trim(o) != "") | map((o) => `${child_indent}<option>${html_escape(trim(o))}</option>`) | join("\n")
+        if type_of(n.options) == "str" {
+            `${child_indent}${html_escape(n.options) | replace("{", "&#123;") | replace("}", "&#125;")}`
+        } else {
+            (n.options ?? []) | filter((o) => trim(o) != "") | map((o) => `${child_indent}<option>${html_escape(trim(o))}</option>`) | join("\n")
+        }
     } else { "" }
     let children = if child_lines != "" && option_lines != "" {
         child_lines + "\n" + option_lines
